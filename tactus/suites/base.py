@@ -39,6 +39,15 @@ def _get_name(cname, cls, attrname="__plugin_name__"):
 class SuiteDefinition(object):
     """Definition of suite."""
 
+    #: The container each task of the suite runs in. A suite definition is where a job
+    #: is laid out, so this belongs to the class, and an application whose suites need
+    #: nothing extra in a container uses tactus's own -- as it uses tactus's
+    #: stand-alone container. A subclass replaces it with its own template by naming
+    #: the attribute.
+    input_template = str(
+        (Path(__file__).parent.parent / "templates" / "ecflow" / "default.py").resolve()
+    )
+
     def __init__(self, config, dry_run=False):
         """Construct the definition.
 

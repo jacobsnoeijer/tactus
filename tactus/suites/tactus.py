@@ -1,7 +1,5 @@
 """Ecflow suites."""
 
-from pathlib import Path
-
 from tactus.os_utils import tactusmakedirs
 from tactus.suites.base import (
     EcflowSuiteTask,
@@ -42,10 +40,7 @@ class TactusSuiteDefinition(SuiteDefinition):
         tactusmakedirs(self.joboutdir, unixgroup=unix_group)
 
         # Get the default input template path
-        input_template = (
-            Path(__file__).parent.resolve() / "../templates/ecflow/default.py"
-        )
-        input_template = input_template.as_posix()
+        input_template = self.input_template
 
         # Set max_ecf_tasks from config
         max_ecf_tasks = self.config.get("submission.max_ecf_tasks", -1)
