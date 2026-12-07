@@ -5,12 +5,38 @@ import re
 
 import pytest
 
+from tactus.config_parser import ParsedConfig
 from tactus.derived_variables import derived_variables, set_times
 
 
 @pytest.fixture(params=["2026-06-11T00:00:00Z", "-P1D", "PT1H"])
 def start(request):
     return request.param
+
+
+def test_a_config_without_a_times_section_has_none_to_set(default_config):
+    """`set_times` completes dates, and an application may have none.
+
+    The stand-alone and ecflow containers call this before the task runs, and those
+    containers serve every application built on tactus. Which sections a config has
+    is decided by the schema it is validated against, so a container must not assume
+    `[general.times]` is in it: a task that adds two numbers has no dates to derive.
+    """
+    raw = default_config.dict()
+    raw["general"].pop("times")
+    assert set_times(ParsedConfig(raw, json_schema={})) == {}
+
+
+def test_a_config_without_a_domain_has_nothing_to_derive(default_config):
+    """The same for `[domain]`: a grid, levels and boundaries are an application's.
+
+    `derived_variables` is called by both containers before a task runs, and every
+    variable it derives is computed from a geometry - so the absence of one says
+    there is no geometry in this run, rather than being a missing key.
+    """
+    raw = default_config.dict()
+    raw.pop("domain")
+    assert derived_variables(ParsedConfig(raw, json_schema={})) == {}
 
 
 def test_set_times_varying_start(default_config, start):

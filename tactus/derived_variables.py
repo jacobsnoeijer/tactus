@@ -22,9 +22,16 @@ def set_times(config):
     Raises:
         ValueError: If start > end
     Returns:
-        update (dict): Dict of corrected basetime/validtime
+        update (dict): Dict of corrected basetime/validtime, empty when the config
+            has no `[general.times]` section at all
     """
     times = config.get_as_dict("general.times")
+
+    if not times:
+        # Nothing to complete. Which sections a config has is decided by the
+        # schema of the application it belongs to, and not every application has
+        # dates: a task that adds two numbers is run by this same container.
+        return {}
 
     if "start" in times:
         times.update({"start": evaluate_date(times["start"])})
@@ -126,6 +133,12 @@ def derived_variables(config, processor_layout=None):
         NotImplementedError: For configurations checking
 
     """
+    if "domain" not in config:
+        # Nothing to derive. Every variable below is computed from a geometry, from
+        # model levels or from a boundary condition file, and an application whose
+        # schema file has no `[domain]` section has none of those.
+        return _add_processor_layout({}, processor_layout)
+
     # Geometry
     nbzonl = int(config["domain.nbzonl"])
     if nbzonl == -1:
@@ -299,13 +312,26 @@ def derived_variables(config, processor_layout=None):
     if config["general.windfarm"] and config.get("general.fullpos_windpower", True):
         update["fullpos"] = {"selection": {"windfarm": ["windfarm"]}}
 
-    if processor_layout is not None:
-        procs = processor_layout.get_proc_dict()
-        # Update namelist dicts
-        if procs:
-            update["namelist"].update(procs)
-        update.update({
-            "submission": {"task": {"wrapper": processor_layout.get_wrapper()}}
-        })
+    return _add_processor_layout(update, processor_layout)
 
+
+def _add_processor_layout(update, processor_layout):
+    """Add what a processor layout derives to an update.
+
+    Args:
+        update (dict): The derived config update so far.
+        processor_layout (ProcessorLayout, optional): Layout of the task's processors,
+            or None when the caller has none to contribute.
+
+    Returns:
+        dict: `update`, with the process counts and the job wrapper added.
+    """
+    if processor_layout is None:
+        return update
+
+    procs = processor_layout.get_proc_dict()
+    if procs:
+        # Update namelist dicts
+        update.setdefault("namelist", {}).update(procs)
+    update.update({"submission": {"task": {"wrapper": processor_layout.get_wrapper()}}})
     return update

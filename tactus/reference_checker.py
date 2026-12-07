@@ -2037,7 +2037,14 @@ class ReferenceCheckManager:
         Returns:
             A ReferenceCheckManager object or None
         """
-        config_rc = config["reference_checker"]
+        config_rc = config.get("reference_checker")
+        if config_rc is None:
+            # Nothing to compare with. The reference checker matches a task's output
+            # against stored data, which is a section an application decides to have;
+            # a config that says nothing about it runs its task as it is. Every task
+            # on tactus constructs this manager, so it cannot require that section.
+            logger.debug("No [reference_checker] section, no reference checks")
+            return None
         check = config_rc["check"]
         generate = config_rc["generate"]
         rules_excluded = config_rc.get("rules_excluded", [])

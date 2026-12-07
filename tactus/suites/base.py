@@ -135,7 +135,7 @@ class SuiteDefinition(object):
         config_file = config.metadata["source_file_path"]
         tactus_home = platform.get_platform_value("TACTUS_HOME")
 
-        keep_workdirs = "1" if config["general.keep_workdirs"] else "0"
+        keep_workdirs = "1" if config.get("general.keep_workdirs") else "0"
         loglevel = config.get("general.loglevel", LogDefaults.LEVEL).upper()
         starttime = config.get("general.times.start")
         variables = {

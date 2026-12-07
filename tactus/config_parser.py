@@ -154,6 +154,12 @@ class ConfigPaths:
                 0, schema_directory(entry, where=SCHEMA_FILE_ENVVAR)
             )
 
+    # A directory is on a search path once. The same one arrives twice in a job that
+    # forwards its submission-time path and is also given a chosen schema file, and a
+    # directory counted twice has its fragments applied twice - which reads as a
+    # fragment clashing with the keys it added itself.
+    SCHEMAS_SEARCHPATHS[:] = list(dict.fromkeys(SCHEMAS_SEARCHPATHS))
+
     @staticmethod
     def print(config_file=None, host=None):
         """Prints the available config directories.
@@ -575,21 +581,23 @@ class ParsedConfig(BasicConfig):
             protect_time (boolean): Flag to control expansion of time variables
 
         Returns:
-            config (ParsedConfig): Parsed configuration
+            config (ParsedConfig): Parsed configuration. A config without a `[macros]`
+                section simply contributes no macros of its own to the expansion.
         """
         protect_keys = ["basetime", "validtime"]
         config = self.dict()
         if protect_time:
-            time_keys = {
-                key: config["general"]["times"].pop(key)
-                for key in protect_keys
-                if key in config["general"]["times"]
-            }
+            times = config.get("general", {}).get("times", {})
+            time_keys = {key: times.pop(key) for key in protect_keys if key in times}
 
-        macros = config["macros"]
-        if "case" in macros and not expand_all:
-            macros["select"] = {"case": self["macros.case"]}
-        config["macros"] = macros
+        if "macros" in config:
+            # A config with no `[macros]` section has nothing to expand, and which
+            # sections a config has is decided by the schema file it validates
+            # against: this is the code that generates jobs for every application.
+            macros = config["macros"]
+            if "case" in macros and not expand_all:
+                macros["select"] = {"case": self["macros.case"]}
+            config["macros"] = macros
 
         macro_platform = Platform(BasicConfig(config))
         config = macro_platform.resolve_macros(self.dict())
@@ -996,9 +1004,7 @@ def _resolve_section_schema(
         base_path = Path(schemas_paths[-1]) / "default_section_schema.json"
 
     base_entry = {"$ref": f"file:{base_path}"} if base_path else copy.deepcopy(inline)
-    return _merge_fragments(
-        json_schema, section_name, base_entry, base_path, fragments
-    )
+    return _merge_fragments(json_schema, section_name, base_entry, base_path, fragments)
 
 
 def _compose_root_sections(json_schema: dict, schemas_paths: List) -> dict:
@@ -1040,7 +1046,7 @@ def _compose_root_sections(json_schema: dict, schemas_paths: List) -> dict:
     return json_schema
 
 
-def _get_all_json_schemas(json_schema, schemas_paths):
+def _get_all_json_schemas(json_schema, schemas_paths, skip=()):
     """Load and add all json schema files from a list of schema directories.
 
     Directories are searched in order; the first directory that defines a schema for a
@@ -1051,6 +1057,9 @@ def _get_all_json_schemas(json_schema, schemas_paths):
     Args:
         json_schema (dict): Input json schema
         schemas_paths (list): Ordered list of paths to search for json schema files
+        skip (iterable): Section names to leave alone, because the caller resolves
+            those itself. An application that ships a file for such a section is not
+            consulted for it.
 
     Returns:
         json_schema (dict): Updated json dict
@@ -1063,13 +1072,13 @@ def _get_all_json_schemas(json_schema, schemas_paths):
     section_names = _section_names_in_path(schemas_paths)
 
     for section_name in section_names:
-        json_schema["properties"].update(
-            {
-                section_name: _resolve_section_schema(
-                    section_name, schemas_paths, json_schema
-                )
-            }
-        )
+        if section_name in skip:
+            continue
+        json_schema["properties"].update({
+            section_name: _resolve_section_schema(
+                section_name, schemas_paths, json_schema
+            )
+        })
 
     return json_schema
 
@@ -1162,66 +1171,68 @@ def _expand_config_include_section(
     if "properties" not in json_schema:
         json_schema["properties"] = {}
     if not _parent_sections:
-        # This is the root schema: fragments of the sections it describes itself
-        # are applied here, where the root and the search path are both in reach.
+        # The root document is where the config space is laid out: the fragments of the
+        # sections it describes itself, and the sections it does not mention at all --
+        # which is how an application adds to the space its configs are validated
+        # against. A nested document describes one section, and adding the other
+        # sections to it would make them apply to keys that merely share a name: an
+        # included `[platform]` with an `impact` key of its own would be judged by
+        # `impact_section_schema.json`. For a section that is a plain `$ref` that went
+        # unnoticed, because `jsonref` lets a `$ref` win over the keys beside it;
+        # composed sections (`allOf` of a base file and its fragments) have nothing to
+        # hide behind.
         _compose_root_sections(json_schema, schemas_path)
+        # A section this config includes is resolved from its own file below, and
+        # describing it here as well is what `ConflictingValidationSchemasError`
+        # guards: so the walk of the search path leaves the included ones out.
+        _get_all_json_schemas(json_schema, schemas_path, skip=config_include_defs)
+
     config_include_search_dir = Path(config_include_search_dir).resolve()
     config_include_sections = {}
-    if len(config_include_defs) == 0:
-        if not _parent_sections:
-            # The root is where the config space is laid out. A nested document
-            # describes one section, and adding the other sections to it makes them
-            # apply to keys that merely share a name: an included `[platform]` with
-            # an `impact` key of its own would be judged by `impact_section_schema.json`.
-            # For a section that is a plain `$ref` that went unnoticed, because
-            # `jsonref` lets a `$ref` win over the keys beside it; composed sections
-            # (`allOf` of a base file and its fragments) have nothing to hide behind.
-            json_schema = _get_all_json_schemas(json_schema, schemas_path)
-    else:
-        for section_name, include_path_ in config_include_defs.items():
-            if isinstance(include_path_, str):
-                if "@HOST@" in include_path_ and host is None:
-                    raise RuntimeError(
-                        f"include_path={include_path_} requires host to be set"
-                    )
-                include_path = (
-                    include_path_.replace("@HOST@", host)
-                    if host is not None
-                    else include_path_
+    for section_name, include_path_ in config_include_defs.items():
+        if isinstance(include_path_, str):
+            if "@HOST@" in include_path_ and host is None:
+                raise RuntimeError(
+                    f"include_path={include_path_} requires host to be set"
                 )
-                include_path = Path(include_path)
-                if not include_path.is_absolute():
-                    include_path = ConfigPaths.path_from_subpath(include_path)
-                logger.info("Include: {}", include_path)
-                included_config_section = _read_raw_config_file(include_path)
-            else:
-                included_config_section = include_path_
-            _sections_traversed = (*_parent_sections, section_name)
-            sections_traversed_str = " -> ".join(_sections_traversed)
-            if "include" in raw_config and section_name in json_schema["properties"]:
-                msg = "Validation schema for `[include]` section "
-                msg += f' "{sections_traversed_str}" '
-                msg += "also detected in its parent section's schema. "
-                msg += "`[include]` schemas must NOT be added to their parent's schemas,"
-                msg += "but rather in their own separate files."
-                raise ConflictingValidationSchemasError(msg)
-
-            schema_entry = _resolve_section_schema(
-                section_name,
-                list(schemas_path),
-                json_schema,
-                warn_missing=bool(config_include_defs),
+            include_path = (
+                include_path_.replace("@HOST@", host)
+                if host is not None
+                else include_path_
             )
+            include_path = Path(include_path)
+            if not include_path.is_absolute():
+                include_path = ConfigPaths.path_from_subpath(include_path)
+            logger.info("Include: {}", include_path)
+            included_config_section = _read_raw_config_file(include_path)
+        else:
+            included_config_section = include_path_
+        _sections_traversed = (*_parent_sections, section_name)
+        sections_traversed_str = " -> ".join(_sections_traversed)
+        if "include" in raw_config and section_name in json_schema["properties"]:
+            msg = "Validation schema for `[include]` section "
+            msg += f' "{sections_traversed_str}" '
+            msg += "also detected in its parent section's schema. "
+            msg += "`[include]` schemas must NOT be added to their parent's schemas,"
+            msg += "but rather in their own separate files."
+            raise ConflictingValidationSchemasError(msg)
 
-            updated_config, updated_schema = _expand_config_include_section(
-                raw_config=included_config_section,
-                json_schema=schema_entry,
-                config_include_search_dir=config_include_search_dir,
-                schemas_path=schemas_path,
-                _parent_sections=_sections_traversed,
-            )
-            config_include_sections.update(updated_config)
-            json_schema["properties"].update({section_name: updated_schema})
+        schema_entry = _resolve_section_schema(
+            section_name,
+            list(schemas_path),
+            json_schema,
+            warn_missing=bool(config_include_defs),
+        )
+
+        updated_config, updated_schema = _expand_config_include_section(
+            raw_config=included_config_section,
+            json_schema=schema_entry,
+            config_include_search_dir=config_include_search_dir,
+            schemas_path=schemas_path,
+            _parent_sections=_sections_traversed,
+        )
+        config_include_sections.update(updated_config)
+        json_schema["properties"].update({section_name: updated_schema})
 
     raw_config.update(config_include_sections)
     if "include" in raw_config:

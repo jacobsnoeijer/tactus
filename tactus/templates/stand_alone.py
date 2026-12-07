@@ -37,13 +37,27 @@ def default_main(task: str, config_file: str, tactus_home: str):
     if config.get("task.args.use_member_stand_alone", True):
         try:
             member = int(config["general.member"])
+        except KeyError:
+            # This application has no members: `[general]` is its own section, and
+            # `member` is not in it. Which sections exist is decided by the schema
+            # a config validates against, so the shared container has to accept a
+            # config that says nothing about ensembles.
+            logger.debug("No member given, skipping eps setup for task {}", task)
         except (TypeError, ValueError):
             logger.debug("MEMBER is not an integer, skipping eps setup for task {}", task)
         else:
-            # Update config based on member
-            logger.info("Setup EPS")
-            config = get_member_config(config, member=member)
-            member_info = f" for member {member}"
+            if "eps.general.members" not in config:
+                # Nothing lists the members this index could select, so there is no
+                # member config to overwrite: the run has no ensembles in it. Which
+                # sections a config has is decided by the schema it validates against.
+                logger.debug(
+                    "No members in the config, skipping eps setup for task {}", task
+                )
+            else:
+                # Update config based on member
+                logger.info("Setup EPS")
+                config = get_member_config(config, member=member)
+                member_info = f" for member {member}"
 
     config = config.copy(update=set_times(config))
     config = config.copy(update={"platform": {"tactus_home": tactus_home}})

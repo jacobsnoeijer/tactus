@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import tomlkit
 
+from tactus.config_parser import ParsedConfig
 from tactus.derived_variables import set_times
 from tactus.experiment import get_git_info
 from tactus.reference_checker import (
@@ -2186,6 +2187,24 @@ class TestReferenceCheckManager:
         assert not os.path.exists(summary_txt_path)
         assert not os.path.exists(summary_json_path)
         return False
+
+    def test_a_config_that_says_nothing_about_references_needs_no_manager(
+        self, basic_config
+    ):
+        """Matching output against stored data is a section an application decides on.
+
+        Every task constructs this manager, so it cannot require `[reference_checker]`
+        to be in the config: an application whose schema has no such section has
+        nothing to compare against, and runs its task as it is.
+        """
+        raw = basic_config.dict()
+        raw.pop("reference_checker")
+        assert (
+            ReferenceCheckManager.create_reference_check_manager(
+                ParsedConfig(raw, json_schema={}), "Foo"
+            )
+            is None
+        )
 
     def test_reference_check_manager_exclude_rules(self, basic_config):
         update = {

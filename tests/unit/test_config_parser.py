@@ -758,6 +758,24 @@ class TestConfigExpand:
         _config = config.expand_macros()
         assert _config["general.case"] == "AROME"
 
+    def test_a_config_without_macros_expands_into_itself(
+        self, parsed_config_with_included_sections
+    ):
+        """A config that names no macros has nothing to expand, and says so.
+
+        `expand_macros` runs while preparing a job of any application, but `[macros]`
+        is a section a config may decide not to have -- which sections exist is
+        decided by the schema file it validates against. Requiring one here let the
+        shared code assume the config space of a single application.
+        """
+        raw = parsed_config_with_included_sections.dict()
+        assert raw.pop("macros", None) is not None
+        config = ParsedConfig(raw, json_schema={})
+        expanded = config.expand_macros()
+        # nothing is invented, and where nothing was asked to change nothing did
+        assert "macros" not in expanded.dict()
+        assert expanded.get_as_dict("general") == config.get_as_dict("general")
+
 
 @pytest.fixture
 def competing_schemas(tmp_test_data_dir):
@@ -984,17 +1002,13 @@ class TestMainConfigSchemaSearchPath:
         """A schema directory providing a root and one section file of its own."""
         directory = tmp_test_data_dir / "app_schemas"
         directory.mkdir()
-        (directory / "main_config_schema.json").write_text(
-            json.dumps(self._app_root())
-        )
+        (directory / "main_config_schema.json").write_text(json.dumps(self._app_root()))
         (directory / "myinput_section_schema.json").write_text(
-            json.dumps(
-                {
-                    "title": "My input",
-                    "type": "object",
-                    "properties": {"a": {"type": "integer"}},
-                }
-            )
+            json.dumps({
+                "title": "My input",
+                "type": "object",
+                "properties": {"a": {"type": "integer"}},
+            })
         )
         ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, directory)
         return directory
@@ -1024,9 +1038,7 @@ class TestMainConfigSchemaSearchPath:
         assert config["general.case"] == "adder"
         assert config["myinput.a"] == 1
 
-    def test_a_missing_key_of_the_application_root_is_still_reported(
-        self, app_schemas
-    ):
+    def test_a_missing_key_of_the_application_root_is_still_reported(self, app_schemas):
         """Owning the root does not mean giving up validation."""
         assert app_schemas in ConfigPaths.SCHEMAS_SEARCHPATHS
         with pytest.raises(ConfigFileValidationError, match="times|case"):
@@ -1182,9 +1194,7 @@ class TestSchemaFragments:
         with pytest.raises(ConfigFileValidationError, match="integer"):
             self._parsed(minimal_raw_config, name="a", extra="not a number")
 
-    def test_a_fragment_may_stay_in_a_lower_directory(
-        self, app_dir, minimal_raw_config
-    ):
+    def test_a_fragment_may_stay_in_a_lower_directory(self, app_dir, minimal_raw_config):
         """A fragment need not sit next to the base it adds to."""
         ConfigPaths.SCHEMAS_SEARCHPATHS.append(app_dir)
         self._write(
@@ -1209,9 +1219,7 @@ class TestSchemaFragments:
         with pytest.raises(ConflictingValidationSchemasError, match="redefines"):
             self._parsed(minimal_raw_config, name="a")
 
-    def test_two_fragments_may_not_add_the_same_key(
-        self, app_dir, minimal_raw_config
-    ):
+    def test_two_fragments_may_not_add_the_same_key(self, app_dir, minimal_raw_config):
         """A clash between two applications is reported, not resolved by order."""
         self._write(
             app_dir,

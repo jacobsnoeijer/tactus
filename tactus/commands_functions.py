@@ -158,9 +158,7 @@ def create_exp(args, config):
     )
 
     if args.start_suite:
-        config = ParsedConfig.from_file(
-            output_file, json_schema=get_main_json_schema()
-        )
+        config = ParsedConfig.from_file(output_file, json_schema=get_main_json_schema())
         args.start_command = None
         args.config_file = output_file
         args.def_file = ""

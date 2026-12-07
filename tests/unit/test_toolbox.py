@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 import tomlkit
 
+from tactus.config_parser import ParsedConfig
 from tactus.toolbox import Platform
 
 
@@ -292,3 +293,19 @@ class TestPlatformSubstitute:
         )
         with pytest.raises(RuntimeError, match="Duplicated macro: FOO"):
             Platform(config)
+
+
+def test_a_config_without_macros_has_none_to_fill(default_config):
+    """Path substitution works on a config that does not have a `[macros]` section.
+
+    `Platform` is constructed by the code that prepares a run of *any* application,
+    while which sections a config has is decided by the schema file it validates
+    against. So a config that says nothing about macros is a config with nothing to
+    substitute, and an unknown macro is left exactly as it is written -- not an error
+    about a section this application never asked for.
+    """
+    raw = default_config.dict()
+    assert raw.pop("macros", None) is not None
+    platform = Platform(ParsedConfig(raw, json_schema={}))
+    assert platform.macros == {}
+    assert platform.substitute("/scratch/@CASE@/run") == "/scratch/@CASE@/run"

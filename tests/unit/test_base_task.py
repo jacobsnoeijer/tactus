@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -47,6 +48,23 @@ def basic_config(tmp_directory: str, default_config: ParsedConfig):
 
 class TestBaseTask:
     """Unit tests for the base Task class."""
+
+    def test_post_clears_the_workdir_of_a_config_that_says_nothing_about_it(
+        self, basic_config: ParsedConfig
+    ):
+        """`general.keep_workdirs` is a key an application need not have.
+
+        `post` runs at the end of every task on tactus, so it cannot require the key:
+        a config that never mentions keeping anything gets its workdir removed, which
+        is the same answer the suite gives when it writes `KEEP_WORKDIRS` into a job.
+        """
+        raw = basic_config.dict()
+        raw["general"].pop("keep_workdirs", None)
+        config = ParsedConfig(raw, json_schema={})
+        assert "keep_workdirs" not in config["general"]
+        with patch("tactus.tasks.base.Task.remove_wdir") as removed:
+            Task(config, "TestPost").post()
+        removed.assert_called_once()
 
     def test_prep(self, tmp_path: Path, basic_config: ParsedConfig):
         """Test the prep method of the Task class."""

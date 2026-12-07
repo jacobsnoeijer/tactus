@@ -167,10 +167,16 @@ class Platform:
         self.macros.update(macros)
 
     def fill_macros(self):
-        """Fill the macros."""
+        """Fill the macros.
+
+        A config without a `[macros]` section has no macros. Which sections exist is
+        decided by the schema file the config validates against, and `Platform` is
+        constructed by the code that serves every application on tactus, so this has
+        to expand a config rather than require a particular one.
+        """
         self.macros = {}
 
-        for macro in self.config["macros.select"]:
+        for macro in self.config.get("macros.select") or {}:
             self.fill_each_macro(f"macros.select.{macro}")
 
     def get_system_macros(self):

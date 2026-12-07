@@ -10,7 +10,7 @@ import pytest
 import tomlkit
 import yaml
 
-from tactus.config_parser import ConfigParserDefaults
+from tactus.config_parser import ConfigParserDefaults, ParsedConfig
 from tactus.derived_variables import set_times
 from tactus.tasks.base import Task
 
@@ -54,6 +54,20 @@ class TestEccodesDefPath:
         task._set_eccodes_environment()
         eccodes_definition_path = os.getenv("ECCODES_DEFINITION_PATH")
         assert eccodes_definition_path == "foo"
+
+    def test_a_platform_without_an_archive_root_sets_nothing(self, default_config):
+        """GRIB tables come from a platform's archive, and not every run reads GRIB.
+
+        `Task` is the base of every task on tactus, and it sets up eccodes as it is
+        constructed, so this cannot depend on `platform.archive_root` being there: an
+        application that borrows tactus's `[platform]` section and never mentions an
+        archive has nothing to add to the definition path.
+        """
+        raw = default_config.dict()
+        raw["platform"].pop("archive_root")
+        task = Task(ParsedConfig(raw, json_schema={}), "test")
+        task._set_eccodes_environment()
+        assert os.getenv("ECCODES_DEFINITION_PATH") is None
 
     def test_no_preset_path_no_version(self, task):
         # No preset path, no ECCODES_VERSION

@@ -87,7 +87,8 @@ class Task(object):
         """Set correct path for ECCODES tables.
 
         Respect ECCODES_DEINITION_PATH if set or combine local settings with library
-        ones in different ways depending on version
+        ones in different ways depending on version. Without a platform archive there
+        are no modelname tables to add, and nothing is set.
 
         """
         eccodes_definition_path = os.getenv("ECCODES_DEFINITION_PATH")
@@ -96,8 +97,16 @@ class Task(object):
             return
 
         # Path to modelname definitions
+        archive_root = self.platform.get_platform_value("archive_root")
+        if archive_root is None:
+            # Nothing to set up: the modelname tables live below the archive, and an
+            # application that reads no GRIB from an archive has none. `Task` is the
+            # base of every task on tactus, and eccodes is a data format some
+            # applications use, not a duty of a job.
+            logger.debug("No platform.archive_root, skipping the eccodes setup")
+            return
         tactus_eccodes_modelname_path = os.path.join(
-            self.platform.get_platform_value("archive_root"), "eccodes", "definitions"
+            archive_root, "eccodes", "definitions"
         )
         # Path to local tables
         tactus_eccodes_definition_path = str(
@@ -272,7 +281,7 @@ class Task(object):
         """
         logger.debug("Base class post")
         # Clean workdir
-        if self.config["general.keep_workdirs"]:
+        if self.config.get("general.keep_workdirs"):
             self.rename_wdir(prefix="Finished_task_", source=source, target=target)
         else:
             self.remove_wdir(wdir=source)

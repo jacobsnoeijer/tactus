@@ -8,6 +8,7 @@ command line, the envvar, and what a submitted job is told.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,7 +72,11 @@ def _searchpath_of_fresh_interpreter(**environment):
         check=True,
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(Path(tactus.__file__).parent.parent), **environment},
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(tactus.__file__).parent.parent),
+            **environment,
+        },
     ).stdout
     return output.splitlines()
 
@@ -108,9 +113,7 @@ class TestChoosingTheSchemaFile:
             str(ConfigParserDefaults.SCHEMAS_DIRECTORY),
         ]
 
-    def test_the_chosen_root_is_the_one_configs_are_validated_against(
-        self, app_schemas
-    ):
+    def test_the_chosen_root_is_the_one_configs_are_validated_against(self, app_schemas):
         """The mechanism an application needs: a config without dates."""
         use_schema_file(app_schemas)
         config = ParsedConfig(
@@ -161,9 +164,12 @@ class TestChoosingTheSchemaFile:
 
     def test_the_command_line_option_exists(self, app_schemas):
         """`--schema-file` is a common option, phrased like `--config-file`."""
-        args = get_args_parser().parse_args(
-            ["show", "paths", "--schema-file", str(app_schemas)]
-        )
+        args = get_args_parser().parse_args([
+            "show",
+            "paths",
+            "--schema-file",
+            str(app_schemas),
+        ])
         assert args.schema_file == app_schemas
 
 
@@ -275,3 +281,82 @@ class TestShowingTheSchema:
         assert f"    {tmp_path}" in out
         assert "domain+app_section_schema.json" in out
         assert "domain_section_schema.json" in out
+
+
+MYAPP_SECTION = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Myapp Section",
+    "type": "object",
+    "properties": {"numbers": {"type": "array", "items": {"type": "number"}}},
+    "required": ["numbers"],
+}
+
+
+class TestAConfigThatIncludesFiles:
+    """An application's sections apply to a case that includes files, too.
+
+    A case that includes sections is composed one section at a time, and the walk
+    of the search path used to belong to the other branch: the moment a case pulled
+    in a file, the sections an application adds to the config space were gone from
+    the schema it was validated against - silently, and only in the cases that do
+    most of the real work.
+    """
+
+    @pytest.fixture(name="app")
+    def fixture_app(self, tmp_path):
+        """An application that knows one section of its own."""
+        (tmp_path / "main_config_schema.json").write_text(json.dumps(DATE_FREE_ROOT))
+        (tmp_path / "myapp_section_schema.json").write_text(json.dumps(MYAPP_SECTION))
+        use_schema_file(tmp_path)
+        return tmp_path
+
+    @staticmethod
+    def _case(numbers):
+        """A case that includes a file of tactus's own, and uses the app's section."""
+        return {
+            "general": {"case": "x"},
+            "include": {"macros": "include/macros.toml"},
+            "myapp": {"numbers": numbers},
+        }
+
+    def test_the_section_an_application_adds_still_constrains_it(self, app):
+        assert str(app) in ConfigPaths.SCHEMAS_SEARCHPATHS
+        with pytest.raises(Exception, match=re.escape("myapp -> numbers -> 0")):
+            ParsedConfig(self._case(["two"]), json_schema=get_main_json_schema())
+
+    def test_a_case_that_includes_files_still_validates(self, app):
+        """Including a section the search path describes is not a conflict.
+
+        The walk leaves out the sections a case includes, because those are
+        resolved from their own files below it: `macros_section_schema.json` is on
+        the path and `include.macros` is in the case, and that combination has to
+        stay as unremarkable as it is in every real case.
+        """
+        assert str(app) in ConfigPaths.SCHEMAS_SEARCHPATHS
+        config = ParsedConfig(self._case([2, 3]), json_schema=get_main_json_schema())
+        assert list(config["myapp.numbers"]) == [2, 3]
+        assert list(config["macros.case.os_macros"]) == ["USER"]
+
+
+class TestADirectoryIsSearchedOnce:
+    """A directory repeated on the search path repeats what it holds."""
+
+    def test_a_chosen_directory_already_in_a_forwarded_path_is_not_listed_twice(
+        self, app_schemas
+    ):
+        """A job forwards the path it resolved, and may also be given a schema file.
+
+        Both say the same thing about a directory, and a fragment read twice clashes
+        with the keys it added the first time - which is reported as the application
+        redefining its host, for a schema that is perfectly consistent.
+        """
+        path = _searchpath_of_fresh_interpreter(
+            TACTUS_SCHEMAS_DIR=":".join([
+                str(app_schemas),
+                str(ConfigParserDefaults.SCHEMAS_DIRECTORY),
+            ]),
+            TACTUS_SCHEMA_FILE=str(app_schemas),
+        )
+        assert path.count(str(app_schemas)) == 1
+        # still the one that wins where it provides something
+        assert path[0] == str(app_schemas)
