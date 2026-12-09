@@ -17,7 +17,7 @@ from tactus.application import describe_run, set_application_from_environment
 from tactus.config_parser import ParsedConfig, get_main_json_schema
 from tactus.derived_variables import derived_variables
 from tactus.eps.eps_setup import get_member_config
-from tactus.host_actions import TactusHost
+from tactus.host_actions import TactusHost, with_package_homes
 from tactus.logs import NAMESPACE, LogDefaults, LoggerHandlers, logger
 from tactus.scheduler import EcflowClient, EcflowServer, EcflowTask
 from tactus.submission import ProcessorLayout
@@ -133,10 +133,11 @@ def default_main(kwargs: dict):
                 "keep_workdirs": bool(int(kwargs.get("KEEP_WORKDIRS"))),
                 "loglevel": loglevel,
             },
-            "platform": {"tactus_home": kwargs.get("TACTUS_HOME")},
             "collectlogs": {"hourlogs": {"joboutdir": joboutdir}},
         }
     )
+    # Whichever of the two installations this task is on, its files can be named.
+    config = with_package_homes(config, kwargs.get("TACTUS_HOME"))
 
     ecf_name = kwargs.get("ECF_NAME")
     ecf_pass = kwargs.get("ECF_PASS")

@@ -24,10 +24,15 @@ from tactus.config_parser import (
     ConfigParserDefaults,
     ConfigPaths,
     PackagePaths,
+    ParsedConfig,
     use_application,
     use_package,
 )
+from tactus.host_actions import package_home_keys, with_ecf_homes, with_package_homes
 from tactus.logs import log_elapsed_time
+
+#: A schema that adds no defaults, for tests about what a config of ones own says.
+NO_SCHEMA = {"type": "object"}
 
 
 @pytest.fixture(autouse=True)
@@ -397,3 +402,45 @@ class TestAJobIsToldWhichApplicationItRunsAs:
         from tactus.submission import ECFLOW_JOB_VARIABLES
 
         assert "TACTUS_APPLICATION" in ECFLOW_JOB_VARIABLES
+
+
+class TestTheHomesAConfigIsGiven:
+    """`[platform]` names an installation per package, because a run has two of them."""
+
+    def test_a_run_of_tactus_names_only_tactus(self):
+        keys = package_home_keys()
+        assert keys == ["tactus_home"]
+
+    def test_an_application_run_names_its_own_alongside_tactuss(self, app_directory):
+        """The whole reason `@MY_APP_HOME@` and `@TACTUS_HOME@` are two macros."""
+        use_application("my-app", app_directory)
+        keys = package_home_keys()
+        assert keys == ["tactus_home", "my_app_home"]
+
+    def test_the_two_homes_of_an_application_run_are_the_two_directories(
+        self, app_directory
+    ):
+        """One config says where my_app is and where tactus is, and they differ."""
+        use_application("my-app", app_directory)
+        config = with_package_homes(ParsedConfig({"platform": {}}, json_schema=NO_SCHEMA))
+        assert config["platform.my_app_home"] == str(app_directory)
+        assert config["platform.tactus_home"] == str(TACTUS_PATHS.PACKAGE_DIRECTORY)
+
+    def test_the_ecflow_homes_ask_the_same_question_of_each_package(self, app_directory):
+        """`ecf_<package>_home`: the path the ecflow server sees, one per installation."""
+        use_application("my-app", app_directory)
+        assert package_home_keys(prefix="ecf_") == ["ecf_tactus_home", "ecf_my_app_home"]
+        config = ParsedConfig(
+            {
+                "scheduler": {
+                    "ecfvars": {"ecf_tactus_home": "strip_off_mount_path('/a/b',)"}
+                }
+            },
+            json_schema={},
+        )
+        assert with_ecf_homes(config)["scheduler.ecfvars.ecf_tactus_home"] == "/a/b"
+
+    def test_a_config_that_names_no_ecflow_homes_is_handed_back_as_it_came(self):
+        """Not every run has a scheduler to tell where the packages are."""
+        config = ParsedConfig({"general": {"case": "x"}}, json_schema=NO_SCHEMA)
+        assert with_ecf_homes(config) is config

@@ -5,13 +5,15 @@ import os
 
 import pytest
 
-from tactus.config_parser import TACTUS_PATHS
+from tactus.config_parser import TACTUS_PATHS, ParsedConfig
 from tactus.host_actions import (
+    SYSTEM_HOME,
     AmbigiousHostError,
     HostNotFoundError,
     SelectHost,
     TactusHost,
     set_tactus_home,
+    with_package_homes,
 )
 
 
@@ -23,6 +25,39 @@ def test_set_tactus_home(default_config):
 def test_set_tactus_home_from_arg(default_config):
     tactus_home = set_tactus_home(default_config, "foo")
     assert tactus_home == "foo"
+
+
+def test_the_home_is_filled_where_the_config_left_the_sentinel():
+    """A host file can not know where the package is installed, so it says this."""
+    config = ParsedConfig({"platform": {"tactus_home": SYSTEM_HOME}}, json_schema={})
+    assert with_package_homes(config)["platform.tactus_home"] == str(
+        TACTUS_PATHS.PACKAGE_DIRECTORY
+    )
+
+
+def test_a_home_a_config_does_name_is_not_overwritten():
+    """`set-by-the-system` is the whole agreement: anything else is a choice."""
+    config = ParsedConfig(
+        {"platform": {"tactus_home": "/somewhere/else"}}, json_schema={}
+    )
+    assert with_package_homes(config)["platform.tactus_home"] == "/somewhere/else"
+
+
+def test_a_config_without_a_platform_section_still_gets_one():
+    """Which sections exist is the schema's business, not this function's."""
+    assert with_package_homes(ParsedConfig({}, json_schema={}))[
+        "platform.tactus_home"
+    ] == str(TACTUS_PATHS.PACKAGE_DIRECTORY)
+
+
+def test_an_explicit_home_wins_over_the_installation():
+    """What `--tactus-home` says is what the run uses."""
+    assert (
+        with_package_homes(
+            ParsedConfig({"platform": {}}, json_schema={}), "/the-override"
+        )["platform.tactus_home"]
+        == "/the-override"
+    )
 
 
 @pytest.fixture

@@ -12,7 +12,7 @@ from tactus.application import describe_run, set_application_from_environment
 from tactus.config_parser import ParsedConfig, get_main_json_schema
 from tactus.derived_variables import derived_variables, set_times
 from tactus.eps.eps_setup import get_member_config
-from tactus.host_actions import TactusHost
+from tactus.host_actions import TactusHost, with_package_homes
 from tactus.logs import NAMESPACE, logger
 from tactus.submission import ProcessorLayout, TaskSettings
 from tactus.tasks.discover_task import get_task
@@ -69,7 +69,8 @@ def default_main(task: str, config_file: str, tactus_home: str):
                 member_info = f" for member {member}"
 
     config = config.copy(update=set_times(config))
-    config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+    # Whichever of the two installations this run is on, its files can be named.
+    config = with_package_homes(config, tactus_home)
 
     task_settings = TaskSettings(config).get_task_settings(task)
     processor_layout = ProcessorLayout(task_settings)

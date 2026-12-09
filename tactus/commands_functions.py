@@ -29,7 +29,7 @@ from .derived_variables import check_fullpos_namelist, derived_variables, set_ti
 from .eps.eps_setup import EPSConfig, get_member_config
 from .experiment import case_setup
 from .general_utils import ial_compile_modifs, sanitize_case_name
-from .host_actions import TactusHost, set_tactus_home
+from .host_actions import TactusHost, with_ecf_homes, with_package_homes
 from .logs import logger
 from .namelist import (
     NamelistComparator,
@@ -90,8 +90,6 @@ def run_task(args: RunTaskNamespace, config: ParsedConfig):
     """
     logger.info("Prepare {}...", args.task)
 
-    tactus_home = set_tactus_home(config, args.tactus_home)
-
     cwd = Path.cwd()
 
     # note: Path.cwd() is already resolved, so no need to resolve in this case
@@ -101,7 +99,7 @@ def run_task(args: RunTaskNamespace, config: ParsedConfig):
     output = cwd / Path(f"{args.task}.log") if not args.output else args.output.resolve()
     template_job = args.template_job.resolve()
 
-    config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+    config = with_package_homes(config, args.tactus_home)
     config = config.copy(update=set_times(config))
 
     submission_defs = TaskSettings(config)
@@ -208,8 +206,7 @@ def start_suite(args, config):
     if "eps" in config:
         EPSConfig(**config.get_as_dict("eps"))
 
-    tactus_home = set_tactus_home(config, args.tactus_home)
-    config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+    config = with_package_homes(config, args.tactus_home)
     config = config.copy(update=set_times(config))
     platform = Platform(config)
     ecfvars = {
@@ -254,14 +251,8 @@ def start_suite(args, config):
     suite_name = Platform(config).substitute(suite_name)
     ecf_files_local = ecf_files
 
-    # Evaluate and update ecf_tactus_home
-    ecf_tactus_home = str(
-        Platform(config).evaluate(
-            config["scheduler.ecfvars.ecf_tactus_home"], object_="tactus.os_utils"
-        )
-    )
-    update = {"scheduler": {"ecfvars": {"ecf_tactus_home": ecf_tactus_home}}}
-    config = config.copy(update=update)
+    # Evaluate and update the home of each package the suite has files of
+    config = with_ecf_homes(config)
 
     # Get the troika config file - in case defined in ecfvars, use that to allow
     # for scheduler specific troika config file
@@ -401,8 +392,7 @@ def show_config(args, config):
     )
 
     if args.expand_config:
-        tactus_home = set_tactus_home(config)
-        config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+        config = with_package_homes(config)
         config = config.expand_macros(True)
 
     try:
@@ -588,8 +578,7 @@ def show_namelist(args, config):
         config (ParsedConfig): Parsed config file contents.
 
     """
-    tactus_home = set_tactus_home(config, args.tactus_home)
-    config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+    config = with_package_homes(config, args.tactus_home)
     config = config.copy(update=set_times(config))
     config = config.copy(update=derived_variables(config))
     config = get_member_config(config, member=args.member)
@@ -750,8 +739,7 @@ def replace_node(args, config):
         config (ParsedConfig): Parsed config file contents.
 
     """
-    tactus_home = set_tactus_home(config, args.tactus_home)
-    config = config.copy(update={"platform": {"tactus_home": tactus_home}})
+    config = with_package_homes(config, args.tactus_home)
     config = config.copy(update=set_times(config))
     platform = Platform(config)
     ecfvars = {

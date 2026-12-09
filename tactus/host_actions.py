@@ -9,9 +9,11 @@ from dataclasses import dataclass
 
 import yaml
 
+from .application import application
 from .config_parser import TACTUS_PATHS, ConfigPaths
 from .logs import logger
 from .os_utils import ping
+from .toolbox import Platform
 
 
 def _as_list(patterns):
@@ -208,15 +210,21 @@ class TactusHost:
         return host
 
 
+#: What a config writes when it means "the installation, wherever this run finds it".
+#: `platform.tactus_home` defaults to it in tactus's host files, and so does the entry
+#: for an application's own, so both are filled in by `with_package_homes`.
+SYSTEM_HOME = "set-by-the-system"
+
+
 def set_tactus_home(config, tactus_home=None):
-    """Set tactus_home in various ways.
+    """Where tactus's own files are, as this config wants them recorded.
 
     Args:
         config (ParsedConfig): Parsed config file contents.
-        tactus_home (str): Externally set tactus_home
+        tactus_home (str): Externally set tactus_home, which wins over the config.
 
     Returns:
-        tactus_home
+        str: The directory to address the files shipped with tactus from.
     """
     if tactus_home is not None:
         return tactus_home
@@ -224,13 +232,90 @@ def set_tactus_home(config, tactus_home=None):
     try:
         tactus_home_from_config = config["platform.tactus_home"]
     except KeyError:
-        tactus_home_from_config = "set-by-the-system"
+        tactus_home_from_config = SYSTEM_HOME
 
-    if tactus_home_from_config != "set-by-the-system":
+    if tactus_home_from_config != SYSTEM_HOME:
         return tactus_home_from_config
     # Tactus's own installation, not the application's: this is the home that
     # addresses the files shipped *with tactus*, which an application run uses too.
     return str(TACTUS_PATHS.PACKAGE_DIRECTORY)
+
+
+def package_home_keys(prefix: str = ""):
+    """The config keys naming an installation, one per package whose files this run needs.
+
+    Tactus's own, always: it is where the task containers and the aux scripts live. And in
+    a run that belongs to an application, the application's too, because that is where its
+    tasks and its data are. `<prefix><package>_home` is how a data file tells the two
+    apart: `@TACTUS_HOME@` and `@MY_APP_HOME@`.
+
+    Args:
+        prefix (str): Section to name the keys for, e.g. `ecf_` for `[scheduler.ecfvars]`.
+
+    Returns:
+        list: One key per installation, tactus's first.
+    """
+    keys = [f"{prefix}tactus_home"]
+    app = application()
+    key = f"{prefix}{app.PACKAGE_NAME.replace('-', '_')}_home"
+    return keys if key == keys[0] else [*keys, key]
+
+
+def with_package_homes(config, tactus_home=None):
+    """Return a copy of `config` saying where the files of each package in this run are.
+
+    `[platform]` gets an entry for every installation whose files a config may have to
+    name: `tactus_home`, always, and `<application>_home` in a run that belongs to an
+    application. Each becomes a macro of the same name in capitals, which is how a data
+    file says which installation it means: `@MY_APP_HOME@` in one of the application's
+    files is its `data`, and `@TACTUS_HOME@` on the next line is still tactus's.
+
+    A home the config sets to anything but the sentinel is left alone, so naming the
+    installation is what every run gets for free and pointing one somewhere else is what a
+    config can still do.
+
+    Args:
+        config (ParsedConfig): Parsed config file contents.
+        tactus_home (str, optional): Override for tactus's own, e.g. from `--tactus-home`.
+
+    Returns:
+        ParsedConfig: `config` with `[platform]` updated.
+    """
+    homes = {"tactus_home": set_tactus_home(config, tactus_home)}
+    app = application()
+    for key in package_home_keys():
+        if key not in homes and config.get(f"platform.{key}", SYSTEM_HOME) == SYSTEM_HOME:
+            homes[key] = str(app.PACKAGE_DIRECTORY)
+    return config.copy(update={"platform": homes})
+
+
+def with_ecf_homes(config):
+    """Return a copy of `config` with each installation's ecflow home settled.
+
+    The home a suite is told is not always the one the submitting client sees: on hosts
+    that mount a directory differently for the ecflow server, a host file writes
+    `strip_off_mount_path('@TACTUS_HOME@',)` and means it to be *evaluated*, not only
+    substituted. That question is about each package the suite has files of, so it
+    of all of them here rather than of tactus alone.
+
+    Args:
+        config (ParsedConfig): Parsed config file contents.
+
+    Returns:
+        ParsedConfig: `config` with `[scheduler.ecfvars]` updated.
+    """
+    ecfvars = {}
+    for key in package_home_keys(prefix="ecf_"):
+        value = config.get(f"scheduler.ecfvars.{key}", None)
+        if value is not None:
+            ecfvars[key] = str(
+                Platform(config).evaluate(value, object_="tactus.os_utils")
+            )
+    if not ecfvars:
+        # A run whose config has no scheduler has no home to settle, and this must not be
+        # the reason one appears: which sections exist is the schema's business.
+        return config
+    return config.copy(update={"scheduler": {"ecfvars": ecfvars}})
 
 
 class HostNotFoundError(ValueError):
