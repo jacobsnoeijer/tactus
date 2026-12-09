@@ -519,6 +519,50 @@ class BasicConfig(BaseMapping):
         return recursive_unfreeze(result)
 
 
+def _resolve_all_of(node):
+    """Return schema `node` with every `allOf` folded into one description.
+
+    A section an application fragments is composed as `allOf` over the section's own
+    schema and the fragments, which is how a fragment's default comes to be applied:
+    the first layer that states one wins, and the fragments are read first. To a
+    validator the layering and the folded node say the same thing, but not to a
+    documentation generator: it writes a heading per layer, so a fragmented section
+    would be documented twice, give two different defaults for one key, and lose the
+    anchor the rest of the documentation links to.
+
+    Folding follows the order the layers are read in: `properties` are merged key by
+    key, with a later layer -- a more preferred fragment -- winning, which is how a
+    fragment re-defaults a key of the section. `required` combines as a union, since
+    every layer of an `allOf` has to hold. Any other keyword is what the section
+    itself says, or what its base layer says, and a layer below cannot outvote it: a
+    fragment's own `description` describes the fragment, not the section.
+
+    Args:
+        node: A schema node, as stored in a `JsonSchema`.
+
+    Returns:
+        The node with every `allOf` resolved, leaving the input untouched.
+    """
+    if isinstance(node, list):
+        return [_resolve_all_of(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    folded = {
+        key: _resolve_all_of(value) for key, value in node.items() if key != "allOf"
+    }
+    for layer in reversed(node.get("allOf", [])):
+        for key, value in _resolve_all_of(layer).items():
+            if key == "properties":
+                properties = folded.setdefault("properties", {})
+                for name, entry in value.items():
+                    properties[name] = {**properties.get(name, {}), **entry}
+            elif key == "required":
+                folded["required"] = sorted(set(folded.get("required", [])) | set(value))
+            else:
+                folded.setdefault(key, value)
+    return folded
+
+
 class JsonSchema(BaseMapping):
     """Class to use for JSON schemas. Provides a `validate` method to validate data."""
 
@@ -540,10 +584,17 @@ class JsonSchema(BaseMapping):
         return self._validation_function(data)
 
     def get_markdown_doc(self):
-        """Return human-readable doc for the schema in markdown format."""
+        """Return human-readable doc for the schema in markdown format.
+
+        The `allOf` of a composed section is resolved before it is rendered: the
+        documentation generator writes a heading per branch of an `allOf`, which would
+        document a fragmented section twice over and contradict itself about the
+        default of every key both layers describe - and drop the anchor the rest of
+        the documentation links to. See `_resolve_all_of`.
+        """
         with tempfile.TemporaryDirectory() as tmpdir:
             with open(Path(tmpdir) / "schema.json", "w") as schema_file:
-                data_copy = self.dict()
+                data_copy = _resolve_all_of(self.dict())
                 schema_file.write(json.dumps(data_copy))
 
             with (
@@ -761,10 +812,20 @@ NON_SECTION_SCHEMA_FILES = (MAIN_SCHEMA_FILENAME, "default_config_schema.json")
 _SECTION_SCHEMA_RE = re.compile(r"^(?P<section>.+)_section_schema\.json$")
 
 #: `<section>+<name>_section_schema.json`: a schema that *adds keys* to the
-#: section another directory owns, without taking ownership of it.
+#: section another directory owns, and may set the default of a key it adds to
+#: none of, without taking ownership of it.
 _FRAGMENT_SCHEMA_RE = re.compile(
     r"^(?P<section>[^+]+)\+(?P<name>.+)_section_schema\.json$"
 )
+
+
+#: Keywords a fragment may redefine on a key it does not own: what the value
+#: defaults to, and how tactus says it to a human. JSON Schema calls these the
+#: annotation keywords, and the name is the rule -- none of them decides whether a
+#: config is valid, so an application cannot break what the section's owner, and
+#: the code that reads the key, rely on. `type`, `enum` and `format` are the
+#: assertions, and a fragment that changes one of those is a fork of the section.
+_FRAGMENT_ANNOTATIONS = frozenset({"default", "description", "title"})
 
 
 def _read_schema_file(path: Path) -> dict:
@@ -907,16 +968,62 @@ def _fragment_files(section_name: str, schemas_paths: List) -> List[Path]:
     return fragments
 
 
+def _ref_of(entry) -> Optional[Path]:
+    """Return the file a schema entry points at, or None if it points at nothing."""
+    ref = entry.get("$ref") if isinstance(entry, dict) else None
+    if isinstance(ref, str) and ref.startswith("file:"):
+        return Path(ref[len("file:") :])
+    return None
+
+
 def _redefinition_error(
-    section_name: str, fragment_path: Path, clash: List[str], defined_by: str
+    section_name: str,
+    fragment_path: Path,
+    base_path: Optional[Path],
+    clash: List[str],
+    more_than_annotations: List[str],
+    clashing_with_fragments: bool,
 ) -> Exception:
-    """Return the error for a fragment that adds a key somebody already defines."""
-    return ConflictingValidationSchemasError(
+    """Return the error for a fragment that redefines a key somebody else owns.
+
+    Args:
+        section_name: The section the fragment belongs to.
+        fragment_path: The file that asked for the key.
+        base_path: The file that owns the section, if a file does.
+        clash: Keys that were already defined.
+        more_than_annotations: Clashing keys the fragment describes with something
+            besides a default and a description, which is what it may override.
+        clashing_with_fragments: Whether a key of the clash came from another
+            fragment rather than from the section itself.
+    """
+    if clashing_with_fragments:
+        defined_by = "another schema fragment"
+    elif base_path:
+        defined_by = base_path.name
+    else:
+        defined_by = "the root schema"
+    message = (
         f"Schema fragment {fragment_path.name} redefines {clash} of config section "
-        f"[{section_name}], which {defined_by} already defines. Add a key of your "
-        f"own, or provide your own {section_name}_section_schema.json instead of a "
-        "fragment."
+        f"[{section_name}], which {defined_by} already defines."
     )
+    if more_than_annotations:
+        # The narrow case worth spelling out: re-describing a default is allowed, and
+        # a rejected fragment usually differs from an allowed one by one keyword.
+        message += (
+            f" {sorted(set(more_than_annotations))} is described with something that "
+            "decides validity: a fragment may take over only what a key defaults to "
+            "and how it is described, so leave `type`, `enum` and the rest to the "
+            f"file that owns the section. Provide your own "
+            f"{section_name}_section_schema.json to change those."
+        )
+    else:
+        message += (
+            " Add a key of your own, or provide your own "
+            f"{section_name}_section_schema.json instead of a fragment. To change "
+            "only what an existing key defaults to, or how it is described, define "
+            "those and nothing else."
+        )
+    return ConflictingValidationSchemasError(message)
 
 
 def _fragment_refs(entries: List) -> List[Path]:
@@ -928,36 +1035,71 @@ def _fragment_refs(entries: List) -> List[Path]:
     """
     refs = []
     for entry in entries:
-        ref = entry.get("$ref") if isinstance(entry, dict) else None
-        if not isinstance(ref, str) or not ref.startswith("file:"):
-            continue
-        path = Path(ref[len("file:") :])
-        if _FRAGMENT_SCHEMA_RE.match(path.name):
+        path = _ref_of(entry)
+        if path is not None and _FRAGMENT_SCHEMA_RE.match(path.name):
             refs.append(path)
     return refs
+
+
+def _only_annotations(entry) -> bool:
+    """Whether a fragment's description of an existing key says only annotations.
+
+    This is what a fragment may say about a key it does not own: what it defaults
+    to, and how the key is described. An application's installation genuinely
+    differs about both -- where its binaries are, which data files it ships, and
+    what those paths are called in its own terms -- while the assertions of a key
+    are what the code that reads it and the section that owns it agree on.
+
+    A fragment's *own* top-level `description` is deliberately not an override: it
+    says what the fragment is for, and every fragment of a section would otherwise
+    outvote the section's own description of itself.
+    """
+    return isinstance(entry, dict) and entry and set(entry) <= _FRAGMENT_ANNOTATIONS
 
 
 def _check_additive(
     section_name: str,
     fragment_path: Path,
     base_path: Optional[Path],
-    known: set,
+    base_keys: set,
+    added_keys: set,
 ) -> None:
-    """Check that a fragment only adds keys, and raise if it does not.
+    """Check that a fragment only adds keys and re-defaults, and raise if it does not.
+
+    Args:
+        section_name: The section the fragment belongs to.
+        fragment_path: The fragment file to check.
+        base_path: The file that owns the section, if a file does.
+        base_keys: Keys the section itself already defines.
+        added_keys: Keys earlier fragments already added.
 
     Raises:
         ConflictingValidationSchemasError: If the fragment redefines a property
-            that the base, or an earlier fragment, already defines.
+            that an earlier fragment added, or a property of the section with
+            anything besides its default.
     """
-    added = _read_schema_file(fragment_path).get("properties", {})
-    clash = sorted(set(added) & known)
+    properties = _read_schema_file(fragment_path).get("properties", {})
+    overrides = {
+        key
+        for key, entry in properties.items()
+        if key in base_keys and _only_annotations(entry)
+    }
+    clash = sorted(set(properties) & (added_keys | set(base_keys) - overrides))
     if clash:
+        rejected = [
+            key
+            for key in clash
+            if key in base_keys and not _only_annotations(properties[key])
+        ]
         raise _redefinition_error(
             section_name,
             fragment_path,
+            base_path,
             clash,
-            base_path.name if base_path else "the root schema",
+            rejected,
+            bool(set(clash) & added_keys),
         )
+    return overrides
 
 
 def _document_at_pointer(document: dict, pointer: str) -> Optional[dict]:
@@ -987,19 +1129,25 @@ def _merge_fragments(
 ) -> dict:
     """Return the schema entry of `section_name` with its fragments merged in.
 
+    Either shape is an `allOf`, and in both the fragments are the layers in front: a
+    `default` is applied by the first layer that states one, so an application that
+    fragments a section has to be the one to state it. The root's own description of a
+    section is a layer too, and behind them all -- left at the top of the node, its
+    defaults would be applied before any fragment had a say.
+
     Two shapes, depending on where the base comes from:
 
-    - A base that is a file of its own is composed as `allOf` over that file and
-      its fragment files, so the schema keeps pointing at the files that produced
-      it. The composed entry deliberately carries no `type`: a section no config
-      declares stays absent rather than appearing as an empty section (see the
-      defaulting in `ParsedConfig.data`).
-    - A base that a root schema describes in its own `definitions` is merged into
-      in place, as there is no file to refer to.
+    - A base that is a file of its own is layered under a reference to that file, so
+      the schema keeps pointing at the files that produced it. The composed entry
+      deliberately carries no `type`: a section no config declares stays absent rather
+      than appearing as an empty one (see the defaulting in `ParsedConfig.data`).
+    - A base that a root schema describes in its own `definitions` is layered under
+      that description, as there is no file to refer to.
 
-    Either way the merge is additive: nothing is overwritten, which is what makes
-    an application's schema files safe to layer on top of tactus's own - a key
-    that already exists is an error rather than a silent shadow.
+    Either way the merge is additive, which is what makes an application's schema files
+    safe to layer on top of tactus's own: a key that already exists is an error rather
+    than a silent shadow. All a fragment may say about a key it does not own is what it
+    defaults to and how it reads -- see `_only_annotations`.
 
     Args:
         json_schema: The schema document the section belongs to.
@@ -1022,43 +1170,103 @@ def _merge_fragments(
         # would make the second pass over a schema - a copied config is validated
         # again - read as the fragment redefining its own keys.
         composed = base_entry.get("allOf") or [base_entry]
-        original = composed[0]
-        ref = original.get("$ref")
-        base_node = (
-            _document_at_pointer(json_schema, ref) if isinstance(ref, str) else original
-        )
-        base_node = base_node or original
-        applied = _fragment_refs(composed[1:])
+        applied = _fragment_refs(composed)
         pending = [fragment for fragment in fragments if fragment not in applied]
         if not pending:
             return base_entry
-        merged: dict = {**base_entry, "allOf": list(composed)}
-        if len(composed) == 1 and base_node.get("type"):
-            # Keep the type of the section as the root describes it: whether a
-            # section a config leaves out appears as an empty one is decided by
-            # the root schema, and adding a fragment must not change that.
+        # The section as the root describes it, with nothing read into it: a pointer
+        # to its own `definitions` before the schema was inlined, the node itself
+        # after, because inlining leaves a fragment's entry indistinguishable.
+        ref = base_entry.get("$ref")
+        base_node = (
+            _document_at_pointer(json_schema, ref) if isinstance(ref, str) else base_entry
+        )
+        base_node = base_node or base_entry
+        layers = [
+            *_apply_fragments(
+                section_name,
+                fragments,
+                base_path,
+                set(base_node.get("properties", {})),
+                applied,
+            ),
+            # The base, wherever it stands in what a previous pass composed: an
+            # already composed entry has its fragments in front of it.
+            *(
+                entry
+                for entry in composed
+                if entry is base_entry or _ref_of(entry) not in applied
+            ),
+        ]
+        # The root's own description of the section becomes a layer of its own. Were it
+        # left at the top of the node, its defaults would be applied before any
+        # fragment had a say, and nothing could re-default them. Only the `type` stays
+        # at the top: whether a section a config leaves out appears as an empty one is
+        # decided there, and adding a fragment must not change that.
+        merged: dict = {"allOf": layers}
+        if base_node.get("type"):
             merged["type"] = base_node["type"]
-        known = set(base_node.get("properties", {}))
-        for fragment_path in applied:
-            known |= set(_read_schema_file(fragment_path).get("properties", {}))
-        for fragment_path in pending:
-            _check_additive(section_name, fragment_path, base_path, known)
-            known |= set(_read_schema_file(fragment_path).get("properties", {}))
-            merged["allOf"].append({"$ref": f"file:{fragment_path}"})
         json_schema["properties"][section_name] = merged
         return merged
 
     base_schema = _read_schema_file(base_path)
-    known = set(base_schema.get("properties", {}))
-    merged: dict = {"allOf": [base_entry]}
+    merged = {
+        "allOf": [
+            *_apply_fragments(
+                section_name,
+                fragments,
+                base_path,
+                set(base_schema.get("properties", {})),
+            ),
+            base_entry,
+        ]
+    }
     description = base_schema.get("description")
     if description:
         merged["description"] = description
-    for fragment_path in fragments:
-        _check_additive(section_name, fragment_path, base_path, known)
-        known |= set(_read_schema_file(fragment_path).get("properties", {}))
-        merged["allOf"].append({"$ref": f"file:{fragment_path}"})
     return merged
+
+
+def _apply_fragments(
+    section_name: str,
+    fragments: List[Path],
+    base_path: Optional[Path],
+    base_keys: set,
+    applied: Optional[List[Path]] = None,
+) -> List[dict]:
+    """Return the entries of a section's fragments, checked and most preferred first.
+
+    The order is not cosmetic: a `default` is applied by the first schema that states
+    one, so a fragment has to be read before the section it fragments to have its
+    default win. A fragment a previous pass already applied is not checked again --
+    it would clash with itself -- but it does contribute its keys, so a later
+    fragment cannot redefine them, and one a previous pass applied from a directory
+    no longer in the path is kept rather than dropped.
+
+    Args:
+        section_name: The section being composed.
+        fragments: Fragment files to apply, most preferred first.
+        base_path: The file that owns the section, if a file does.
+        base_keys: Keys the section itself defines.
+        applied: Fragment files a previous pass already added.
+
+    Returns:
+        list: One `{"$ref": "file:..."}` entry per fragment, in the order to read them.
+
+    Raises:
+        ConflictingValidationSchemasError: If a fragment redefines a key it may not.
+    """
+    applied = applied or []
+    order = [*fragments, *[f for f in applied if f not in fragments]]
+    entries: List[dict] = []
+    added_keys: set = set()
+    for fragment_path in order:
+        properties = _read_schema_file(fragment_path).get("properties", {})
+        if fragment_path not in applied:
+            _check_additive(section_name, fragment_path, base_path, base_keys, added_keys)
+        added_keys |= set(properties)
+        entries.append({"$ref": f"file:{fragment_path}"})
+    return entries
 
 
 def _resolve_section_schema(

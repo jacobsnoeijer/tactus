@@ -73,6 +73,29 @@ without a config at all, as tactus's `test` does, says so with
 `set_defaults(standalone_command=True)` and is called with `args`. `adder` is the
 whole of it: one file, one function, and no argument parser.
 
+## Defaults of your own
+
+An application's config space is its schema files, and its defaults are the part of them an
+application is most likely to disagree about: tactus knows a `[submission]` section has a
+`bindir`, only the application knows where its own binaries end up. Rather than copy
+tactus's `submission_section_schema.json` and keep it in step by hand, a fragment of that
+section says the two lines it cares about:
+
+```json
+{
+  "properties": {
+    "bindir": { "default": "@INSTALL_DIR@/@CYCLE@/@COMPILER@/R64/@IAL_VERSION@/bin" }
+  }
+}
+```
+
+at `data/config_files/config_file_schemas/submission+my_app_section_schema.json`. A default
+so stated is what a config that does not mention the key gets, and what `my-app doc config`
+documents. A fragment may reword a key it re-defaults (`description`, `title`) and add keys
+of its own, and it may not change what a key accepts - `type`, `enum` and the rest stay
+with the file that owns the section, and a fragment that tries is refused before the run
+starts. The Schema files page has the rule and the reasons.
+
 ## Plug-in or application?
 
 A package that contributes tasks and schema files but has no opinion about the command line is a *plug-in*, and registers with `use_package` instead. The difference is the claim on the run, and it is only a difference for a process nobody named: a plug-in's files are searched and a plug-in renames nothing, so a job a plug-in's code contributes still runs as the application that submitted it -- or as tactus, when nothing was submitted. `TACTUS_APPLICATION` is the exception, and it is deliberate: a job is told whose it is, so a package that the variable names becomes the application of that job even when its own import only said `use_package`. A run that was started as `my-app` never has that question, and for it the two functions still differ by the claim.

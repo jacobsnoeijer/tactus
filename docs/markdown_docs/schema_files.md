@@ -58,12 +58,37 @@ exists:
 }
 ```
 
-Fragments are merged additively: a fragment may add properties and defaults, but
-if it redefines a key the section already has, tactus refuses to start with a
-`ConflictingValidationSchemasError` naming both files. The same error appears for
-a fragment of a section nothing describes, which is almost always a typo in the
-file name. To change what an existing key means, ship a `<section>_section_schema.json`
+A fragment may also say what a key that *is* already there defaults to, and how it
+is described. That is the difference between a tool and an application: tactus
+knows a config has a `[submission] bindir`, only the application knows where its
+own binaries end up. Myapp's whole `[submission]` fragment is these two lines:
+
+```json
+{
+  "properties": {
+    "bindir": { "default": "@INSTALL_DIR@/@CYCLE@/@COMPILER@/R64/@IAL_VERSION@/bin" },
+    "bindir_gl": { "default": "@INSTALL_DIR@/gl/@COMPILER@/@GL_VERSION@/bin/" }
+  }
+}
+```
+
+What a fragment may not do is change what a key *accepts*: `type`, `enum`,
+`format`, `required` and the rest decide validity, which is what the code that
+reads the key and the schema that owns it agree on. A fragment that describes an
+existing key with anything besides a default, a description or a title is refused,
+and so is one that adds a key another fragment already added - tactus does not
+start, with a `ConflictingValidationSchemasError` naming both files. A fragment of
+a section nothing describes gives the same error, which is almost always a typo in
+the file name. To change what a key accepts, ship a `<section>_section_schema.json`
 of your own instead: being earlier in the path, it wins over the one in tactus.
+Own a section that way and you take on keeping it in step with tactus's changes.
+
+The order the layers are read in is what makes an override an override: fragments
+first, the section's own schema last, because a default is applied by the first
+schema that states one. `tactus doc config` folds those layers back into one
+description of the section before it generates anything, so the documentation of a
+fragmented key shows the application's default and wording once, under the anchor
+the rest of the documentation links to.
 
 ## Giving your own root schema
 

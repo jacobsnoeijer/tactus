@@ -711,6 +711,22 @@ class TestConfigIncludeSection:
 
 
 class TestConfigPaths:
+    """`ConfigPaths` finding a data file by name rather than by location.
+
+    Both tests put a temporary directory on the search path, and they have to take it
+    off again: `path_from_subpath` searches that list, so a directory of a finished
+    test is a directory a later test finds two matches in -- `test/config_files` and
+    `test/test/config_files` -- and the run of an unrelated test ends in an error
+    about this one.
+    """
+
+    @pytest.fixture(autouse=True)
+    def restore_data_searchpaths(self):
+        """Save and restore CONFIG_DATA_SEARCHPATHS around each test."""
+        original = ConfigPaths.CONFIG_DATA_SEARCHPATHS[:]
+        yield None
+        ConfigPaths.CONFIG_DATA_SEARCHPATHS[:] = original
+
     def test_show_paths(self):
         ConfigPaths.print(ConfigParserDefaults.PACKAGE_CONFIG_PATH, "atos_bologna")
 
@@ -718,7 +734,7 @@ class TestConfigPaths:
         test_path1 = tmp_test_data_dir / "test" / "config_files"
         os.makedirs(test_path1, exist_ok=True)
 
-        ConfigPaths.CONFIG_DATA_SEARCHPATHS = [
+        ConfigPaths.CONFIG_DATA_SEARCHPATHS[:] = [
             tmp_test_data_dir / "test",
             ConfigParserDefaults.DATA_DIRECTORY,
         ]
@@ -735,7 +751,7 @@ class TestConfigPaths:
         os.makedirs(test_path1, exist_ok=True)
         os.makedirs(test_path2, exist_ok=True)
 
-        ConfigPaths.CONFIG_DATA_SEARCHPATHS = [
+        ConfigPaths.CONFIG_DATA_SEARCHPATHS[:] = [
             tmp_test_data_dir / "test",
             tmp_test_data_dir / "test" / "test",
             ConfigParserDefaults.DATA_DIRECTORY,
@@ -1504,3 +1520,187 @@ class TestSchemaFragments:
             raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
         )
         assert config["thing.extra"] == 2
+
+
+class TestSchemaFragmentsOverrideAKeysMeaning:
+    """A fragment may take over a key's default and its wording, not its type.
+
+    This is what an application on top of tactus needs: the same `[submission]`
+    section, with its own binaries layout and its own word for it, rather than a copy
+    of somebody else's schema file to keep in sync. Myapp had such a copy, and it had
+    drifted -- it was missing three keys tactus had added since.
+    """
+
+    #: A section whose keys already default to something, as tactus's does.
+    BASE = {
+        "title": "Binaries",
+        "description": "Where the model binaries are.",
+        "type": "object",
+        "properties": {
+            "bindir": {
+                "type": "string",
+                "description": "Location of IAL binaries",
+                "default": "@INSTALL_DIR@/@IAL_VERSION@/R64/@ARCH@/bin",
+            },
+            "nproma": {"type": "number", "default": -32},
+        },
+    }
+
+    @pytest.fixture(autouse=True)
+    def restore_schemas_searchpaths(self):
+        """Save and restore SCHEMAS_SEARCHPATHS around each test."""
+        original = ConfigPaths.SCHEMAS_SEARCHPATHS[:]
+        yield None
+        ConfigPaths.SCHEMAS_SEARCHPATHS[:] = original
+
+    @pytest.fixture(autouse=True)
+    def base_dir(self, tmp_test_data_dir):
+        """A tactus-like directory owning a `[binaries]` section with defaults."""
+        base = tmp_test_data_dir / "base"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "binaries_section_schema.json").write_text(json.dumps(self.BASE))
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, base)
+        return base
+
+    @pytest.fixture
+    def app_dir(self, tmp_test_data_dir):
+        """A directory for the application that fragments `base_dir`'s section."""
+        app = tmp_test_data_dir / "app"
+        app.mkdir(parents=True, exist_ok=True)
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app)
+        return app
+
+    @staticmethod
+    def _fragment(directory, properties, name="app", section="binaries", **section_level):
+        """Write `properties` as a fragment of `[section]` in `directory`."""
+        path = Path(directory) / f"{section}+{name}_section_schema.json"
+        path.write_text(json.dumps({"properties": properties, **section_level}))
+        return path
+
+    @staticmethod
+    def _parsed(minimal_raw_config, **binaries):
+        raw_config = dict(minimal_raw_config)
+        raw_config["binaries"] = binaries
+        return ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+
+    def test_a_fragment_sets_the_default_of_a_key_it_does_not_own(
+        self, app_dir, minimal_raw_config
+    ):
+        """The application's default lands in the config, tactus's never appears."""
+        self._fragment(app_dir, {"bindir": {"default": "/myapp/@CYCLE@/bin"}})
+        config = self._parsed(minimal_raw_config)
+        assert config["binaries.bindir"] == "/myapp/@CYCLE@/bin"
+        # a key the fragment says nothing about keeps its own default
+        assert config["binaries.nproma"] == -32
+        # ... and so does the validation of the key it re-defaulted
+        with pytest.raises(ConfigFileValidationError, match="string"):
+            self._parsed(minimal_raw_config, bindir=3)
+
+    def test_the_config_wins_over_the_default_of_a_fragment(
+        self, app_dir, minimal_raw_config
+    ):
+        """Re-defaulting a key is not overwriting a user's choice of it."""
+        self._fragment(app_dir, {"bindir": {"default": "/myapp/bin"}})
+        config = self._parsed(minimal_raw_config, bindir="/user/bin")
+        assert config["binaries.bindir"] == "/user/bin"
+
+    def test_a_fragment_may_reword_a_key_it_does_not_own(
+        self, app_dir, minimal_raw_config
+    ):
+        """`description` says what a key means, and that is an application's to say."""
+        self._fragment(
+            app_dir,
+            {
+                "bindir": {
+                    "default": "/myapp/bin",
+                    "description": "Location of MYAPP binaries",
+                }
+            },
+        )
+        assert self._parsed(minimal_raw_config)["binaries.bindir"] == "/myapp/bin"
+
+    def test_a_fragment_may_not_change_what_a_key_accepts(
+        self, app_dir, minimal_raw_config
+    ):
+        """A validation keyword is what the section's owner and its code agree on."""
+        self._fragment(app_dir, {"bindir": {"type": "integer"}})
+        with pytest.raises(ConflictingValidationSchemasError, match="decides validity"):
+            self._parsed(minimal_raw_config)
+
+    def test_a_fragment_may_not_reword_and_retype_in_one_go(
+        self, app_dir, minimal_raw_config
+    ):
+        """The wording being allowed does not smuggle the type along with it."""
+        self._fragment(
+            app_dir, {"bindir": {"description": "Mine now", "enum": ["a", "b"]}}
+        )
+        with pytest.raises(ConflictingValidationSchemasError, match="decides validity"):
+            self._parsed(minimal_raw_config)
+
+    def test_two_fragments_may_not_both_take_over_the_same_key(
+        self, app_dir, minimal_raw_config
+    ):
+        """Two applications disagreeing about a default is reported, not ordered."""
+        self._fragment(app_dir, {"bindir": {"default": "/one"}}, name="one")
+        self._fragment(app_dir, {"bindir": {"default": "/two"}}, name="two")
+        with pytest.raises(
+            ConflictingValidationSchemasError, match="another schema fragment"
+        ):
+            self._parsed(minimal_raw_config)
+
+    def test_a_fragment_redefaults_a_section_the_root_describes(
+        self, app_dir, minimal_raw_config
+    ):
+        """The other shape of base: tactus's own root, not a file of its own.
+
+        `[suite_control]` is described in the root schema, so a fragment of it is
+        merged around that node rather than into a file -- and the ordering rule has
+        to hold there too, or myapp could re-default `general` but not `submission`.
+        """
+        self._fragment(
+            app_dir,
+            {"max_static_data_tasks": {"default": 4}},
+            section="suite_control",
+        )
+        raw_config = dict(minimal_raw_config)
+        raw_config["suite_control"] = {}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        assert config["suite_control.max_static_data_tasks"] == 4
+
+    def test_an_overridden_key_is_documented_once(self, app_dir, minimal_raw_config):
+        """`doc config` renders the section the config was validated against.
+
+        The composition layers a fragment over its base, which is how the default
+        gets applied -- and a documentation generator writes a heading per layer:
+        the key twice, with two defaults, under a path no other page links to.
+        Myapp's published config reference is generated this way, so the fold of
+        `allOf` in `JsonSchema.get_markdown_doc` is part of this feature, not a
+        separate polish of the docs.
+        """
+        self._fragment(
+            app_dir,
+            {
+                "bindir": {
+                    "default": "/myapp/bin",
+                    "description": "Location of MYAPP binaries",
+                }
+            },
+            description="Adds the binaries layout of an application.",
+        )
+        config = self._parsed(minimal_raw_config)
+        doc = config.json_schema.get_markdown_doc()
+        assert doc.count('name="binaries_bindir"') == 1
+        # tactus's own [submission] is on this page too, so read the one section
+        # this fragment is about rather than the whole document.
+        block = doc.split('name="binaries_bindir"')[1].split('name="binaries_')[0]
+        assert "Location of MYAPP binaries" in block
+        assert "/myapp/bin" in block
+        assert "@ARCH@" not in block
+        assert "> allOf >" not in doc
+        # the description of the section stays its owner's, not the fragment's
+        assert "Where the model binaries are." in doc
+        assert "Adds the binaries layout" not in doc
