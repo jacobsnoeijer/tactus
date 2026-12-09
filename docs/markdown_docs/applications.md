@@ -31,6 +31,48 @@ That is all of it. `use_application` registers the package's `data` and schema f
 - **The files.** `[platform]` gets a home for each installation the run is made of: `tactus_home` for the engine, `my_app_home` for the application. Those are what `@TACTUS_HOME@` and `@MY_APP_HOME@` expand to, so a config can address a data file of either one, and they stay two different directories.
 - **The jobs.** Tactus ships one set of job containers and tells every job which application submitted it, through `TACTUS_APPLICATION`. An application does not need its own copies of the containers, and a job of `my_app` runs `my_app`'s tasks and logs as `my_app`.
 
+## Commands of your own
+
+A command that is yours and not tactus's goes in a file that is yours and not tactus's:
+`my_app/argparse_wrapper.py`, named after tactus's own module for the command line, and
+holding one function called `add_commands`. Tactus looks for that name when it builds the
+command line of a run, so the entry point in `my_app/__main__.py` stays the one line it
+was and says nothing about commands:
+
+```python
+# my_app/argparse_wrapper.py
+from tactus.argparse_wrapper import get_common_parser
+
+
+def add_commands(parser, commands):
+    """Put this application's commands on the parser tactus finished building."""
+    parser_sum = commands.add_parser(
+        "sum",
+        help="Add the numbers of a case",
+        parents=[get_common_parser()],
+    )
+    parser_sum.set_defaults(run_command=log_total)
+```
+
+`add_commands` is called last, on a parser that is already what `my-app --help` shows, and
+that is what makes it more than a place to add a command: `subparsers_of` gives the
+commands of any parser, including one's own, so `my-app show numbers` can be added beside
+tactus's `show config`, and a default of a command tactus wrote can be changed. The
+`parents=[get_common_parser()]` is what gives the command the arguments every tactus
+command takes, `-c` among them.
+
+An application that ships no such file adds no commands, which is the common case. One that
+ships the file and not the function is told about: the name is the whole arrangement, and a
+command line that quietly lost a command is the worst thing it can do.
+
+What the application does not write is the rest of the plumbing. A command function is
+called as `run_command(args=args, config=config)`, with the config already read,
+host-detected and validated against *the application's* schema - which is why the command
+of an application can assume its own sections are in there. A command that should run
+without a config at all, as tactus's `test` does, says so with
+`set_defaults(standalone_command=True)` and is called with `args`. `adder` is the
+whole of it: one file, one function, and no argument parser.
+
 ## Plug-in or application?
 
 A package that contributes tasks and schema files but has no opinion about the command line is a *plug-in*, and registers with `use_package` instead. The difference is the claim on the run, and it is only a difference for a process nobody named: a plug-in's files are searched and a plug-in renames nothing, so a job a plug-in's code contributes still runs as the application that submitted it -- or as tactus, when nothing was submitted. `TACTUS_APPLICATION` is the exception, and it is deliberate: a job is told whose it is, so a package that the variable names becomes the application of that job even when its own import only said `use_package`. A run that was started as `my-app` never has that question, and for it the two functions still differ by the claim.

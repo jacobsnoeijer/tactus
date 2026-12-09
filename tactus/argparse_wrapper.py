@@ -2,9 +2,10 @@
 """Wrappers for argparse functionality."""
 
 import argparse
+import importlib
 from pathlib import Path
 
-from .application import application
+from .application import TACTUS, application
 from .commands_functions import (
     create_compile_exp,
     create_exp,
@@ -106,8 +107,86 @@ def get_common_parser(config_file_required=False):
     return common_parser
 
 
+def subparsers_of(parser):
+    """The sub-parsers action of `parser`, for an application adding to a command.
+
+    `add_commands` gets the commands of a tactus parser, and that is enough to add a
+    command of one's own. This is for the less common case of adding a sub-command *below*
+    one tactus has -- a `my-app show files` beside `show config` -- which needs the parser
+    of the command above it, and argparse does not name that action.
+
+    Args:
+        parser (argparse.ArgumentParser): A parser, or a subparser of one.
+
+    Returns:
+        argparse._SubParsersAction|None: The action that holds `parser`'s sub-commands, or
+            None if it has none.
+
+    """
+    return next(
+        (
+            action
+            for action in parser._actions  # noqa: SLF001
+            if isinstance(action, argparse._SubParsersAction)  # noqa: SLF001
+        ),
+        None,
+    )
+
+
+#: The module an application's commands go in: `<package>/argparse_wrapper.py`, named
+#: after this one, because an application that used to have a parser of its own keeps the
+#: file it had and fills it in.
+COMMANDS_MODULE = "argparse_wrapper"
+
+
+def _application_add_commands():
+    """Return the `add_commands` of the application this process runs as, if it has one.
+
+    The application's package is asked, not the command line: a run already knows whose it
+    is (see `tactus.application`), and the file saying which commands it adds is next to
+    the entry point that started it. tactus is answered with None without looking, because
+    its commands are written into `get_args_parser` below -- and asking would mean this
+    module importing itself.
+
+    The file is the signal, so its absence is asked of the installation rather than of the
+    import machinery: a package that ships no `argparse_wrapper.py` adds nothing, and
+    nothing is imported to find that out. A package that *does* ship one is taken at its
+    word, so anything that goes wrong after that is reported rather than passed over in
+    silence -- a file without the function, or a file that cannot be imported, is an
+    application whose command has gone missing, and a command line that quietly lost a
+    command is the worst thing this can produce.
+
+    Returns:
+        Callable|None: `add_commands(parser, commands)`, to be called with the finished
+            parser and its commands.
+
+    Raises:
+        RuntimeError: If the application's commands module does not define `add_commands`.
+    """
+    paths = application()
+    name = paths.PACKAGE_NAME
+    import_name = name.replace("-", "_")
+    if import_name == TACTUS:
+        return None
+    commands_file = paths.PACKAGE_DIRECTORY / f"{COMMANDS_MODULE}.py"
+    if not commands_file.is_file():
+        return None
+    module = importlib.import_module(f"{import_name}.{COMMANDS_MODULE}")
+    add_commands = getattr(module, "add_commands", None)
+    if add_commands is None:
+        raise RuntimeError(
+            f"{commands_file} is where the commands of {name} belong, but it defines no "
+            "`add_commands(parser, commands)`; either write it, or remove the file."
+        )
+    return add_commands
+
+
 def get_args_parser(program_name=None):
     """Build and return the argument parser.
+
+    The commands of the application this process runs as are added to tactus's own, if it
+    has any: see `_application_add_commands` for where they are found and `main_for` for
+    the entry point that puts a process under an application.
 
     Args:
         program_name (str, optional): The name to build the parser under. Left out, it
@@ -117,7 +196,8 @@ def get_args_parser(program_name=None):
             whichever application started the process.
 
     Returns:
-        argparse.ArgumentParser: The configured argument parser.
+        argparse.ArgumentParser: The configured argument parser, with tactus's commands
+            and the application's.
 
     """
     program_name = program_name or application().PACKAGE_NAME
@@ -684,6 +764,15 @@ def get_args_parser(program_name=None):
     )
     add_keep_def_file(parser_replace)
     parser_replace.set_defaults(run_command=replace_node)
+
+    ##########################################
+    # And the commands of the application    #
+    ##########################################
+    application_add_commands = _application_add_commands()
+    if application_add_commands is not None:
+        # Last, so an application sees a parser that is tactus's whole command line: it
+        # can add to it, or change a default of a command it did not write.
+        application_add_commands(main_parser, subparsers)
 
     return main_parser
 

@@ -23,7 +23,7 @@ from tactus.application import (
     registered_package,
     set_application_from_environment,
 )
-from tactus.argparse_wrapper import get_args_parser
+from tactus.argparse_wrapper import get_args_parser, subparsers_of
 from tactus.config_parser import (
     TACTUS_PATHS,
     ConfigParserDefaults,
@@ -485,3 +485,239 @@ class TestTheHomesAConfigIsGiven:
         """Not every run has a scheduler to tell where the packages are."""
         config = ParsedConfig({"general": {"case": "x"}}, json_schema=NO_SCHEMA)
         assert with_ecf_homes(config) is config
+
+
+class TestTheApplicationAddsItsOwnCommands:
+    """6. An application's command line is tactus's, plus its own `argparse_wrapper.py`.
+
+    The agreement is a name on disk, not an argument: tactus looks for
+    `<package>/argparse_wrapper.py` and calls the `add_commands(parser, commands)` in it,
+    with the parser tactus has finished building. An application had that file, ending in
+    a comment that read "Configure parsers for my_app specific commands / TO BE FILLED IN
+    NEEDED"; what an application needs is that place, with a parser that is already the
+    whole command line -- and not the overrides the file used to have to make for itself
+    before it could fill anything in.
+
+    So every test here writes the file. There is no other way to reach the rule, and that
+    is the point: the feature is a file an application can be told about in one sentence.
+    """
+
+    #: Tactus's own commands, so a test can say what was added rather than replaced.
+    TACTUS_COMMANDS = {
+        "run",
+        "case",
+        "start",
+        "compile",
+        "show",
+        "doc",
+        "namelist",
+        "test",
+        "remove",
+        "replace",
+    }
+
+    #: `sum`, the command an application adds: `my-app sum`.
+    ADD_A_COMMAND = """
+def add_commands(parser, commands):
+    parser_sum = commands.add_parser(
+        "sum", help="Add the numbers of a case", parents=[get_common_parser()]
+    )
+    parser_sum.set_defaults(run_command=lambda _args, config: config["general.case"])
+"""
+
+    @pytest.fixture
+    def package(self, app_directory, monkeypatch):
+        """The application's package, importable the way an installed one is.
+
+        The commands module is found by import, so the package has to be on `sys.path`,
+        and `my-app` has to spell its module `my_app`. Each test gets its own `tmp_path`,
+        and a module the process still remembers from the previous directory would answer
+        for this one's file -- a confusing way to pass a test about a file that is not
+        there.
+        """
+        monkeypatch.syspath_prepend(str(app_directory.parent))
+        importlib.invalidate_caches()
+        yield app_directory
+        for name in ("my_app", "my_app.argparse_wrapper"):
+            sys.modules.pop(name, None)
+
+    @staticmethod
+    def _commands_file(package: Path, body: str) -> Path:
+        """Write `body` as the application's `argparse_wrapper.py`.
+
+        Args:
+            package (Path): The application's package directory.
+            body (str): What follows the imports, at module level.
+
+        Returns:
+            Path: The file.
+        """
+        path = package / "argparse_wrapper.py"
+        path.write_text(
+            "from pathlib import Path\n\n"
+            "from tactus.argparse_wrapper import get_common_parser, subparsers_of\n\n"
+            + body
+        )
+        return path
+
+    @staticmethod
+    def _recorded() -> dict:
+        """What the imported commands module recorded, for the tests that run one."""
+        return sys.modules["my_app.argparse_wrapper"].seen
+
+    def test_the_command_in_the_applications_file_is_on_its_command_line(self, package):
+        """Nothing is passed to tactus for this: the file is the whole arrangement."""
+        use_application("my-app", package)
+        self._commands_file(package, self.ADD_A_COMMAND)
+        commands = set(subparsers_of(get_args_parser()).choices)
+        assert "sum" in commands
+        assert commands >= self.TACTUS_COMMANDS, "it adds, it replaces nothing"
+
+    def test_the_application_arguments_come_along_with_the_tactus_ones(
+        self, package, tmp_path
+    ):
+        """`parents=[get_common_parser()]`: `-c`, `--host-file`, `--schema-file`, ..."""
+        use_application("my-app", package)
+        self._commands_file(package, self.ADD_A_COMMAND)
+        other = tmp_path / "other.toml"
+        args = get_args_parser().parse_args(["sum", "-c", str(other)])
+        assert args.config_file == other
+        assert args.schema_file is None
+
+    def test_a_package_that_ships_no_commands_module_adds_nothing(self, package):
+        """The common case: an application with no commands, and no error about it."""
+        use_application("my-app", package)
+        assert set(subparsers_of(get_args_parser()).choices) == self.TACTUS_COMMANDS
+
+    def test_tactus_itself_never_looks_for_a_commands_module(self):
+        """The rule: the engine's commands are written in the engine's parser.
+
+        Asked the other way round, this would be a module importing itself and looking for
+        an `add_commands` it does not define, and no stand-alone tactus command line would
+        start.
+        """
+        assert application().PACKAGE_NAME == "tactus"
+        assert set(subparsers_of(get_args_parser()).choices) == self.TACTUS_COMMANDS
+
+    def test_a_commands_module_without_the_hook_is_reported(self, package):
+        """The file name is the agreement; a file that breaks it is not silence."""
+        use_application("my-app", package)
+        self._commands_file(package, "SOMETHING_ELSE = 1\n")
+        with pytest.raises(RuntimeError, match="defines no"):
+            get_args_parser()
+
+    def test_a_commands_module_that_cannot_be_imported_is_not_taken_for_no_commands(
+        self, package
+    ):
+        """A broken installation says so, rather than quietly losing somebody's command."""
+        use_application("my-app", package)
+        self._commands_file(
+            package,
+            "import definitely_not_installed_anywhere\n" + self.ADD_A_COMMAND,
+        )
+        with pytest.raises(
+            ModuleNotFoundError, match="definitely_not_installed_anywhere"
+        ):
+            get_args_parser()
+
+    def test_a_command_can_be_put_below_a_tactus_command_too(self, package):
+        """`my-app show numbers`, beside `show config`: the same parser, one level down.
+
+        argparse keeps the sub-commands of a parser in an action it does not name, which is
+        what `subparsers_of` is for: an application that reaches this far should not have to
+        know a private attribute of a package it did not write.
+        """
+        use_application("my-app", package)
+        self._commands_file(
+            package,
+            """
+def add_commands(parser, commands):
+    show = subparsers_of(commands.choices["show"])
+    numbers = show.add_parser("numbers", parents=[get_common_parser()])
+    numbers.set_defaults(run_command=lambda _args, _config: None)
+""",
+        )
+        args = get_args_parser().parse_args(["show", "numbers"])
+        assert (args.command, args.show_what) == ("show", "numbers")
+
+    def test_an_application_makes_tactuss_command_do_what_it_wants(self, package):
+        """It is the finished parser: a default of a command tactus wrote is fair game."""
+        use_application("my-app", package)
+        self._commands_file(
+            package,
+            """
+def add_commands(parser, commands):
+    commands.choices["run"].set_defaults(template_job=Path("/my/container.py"))
+""",
+        )
+        args = get_args_parser().parse_args(["run", "--task", "anything"])
+        assert args.template_job == Path("/my/container.py")
+
+    def test_the_command_of_the_application_runs_with_the_config_of_the_application(
+        self, package
+    ):
+        """The whole contract, in the only way it can be shown: by running it.
+
+        `main_for` is called as an entry point is, and the command from the application's
+        file is handed the config tactus read for it -- the one this application ships,
+        validated against this application's schema. That is why the file needs no parser
+        of its own and no config loader of its own.
+        """
+        self._commands_file(
+            package,
+            """
+seen = {}
+
+
+def add_commands(parser, commands):
+    recorder = commands.add_parser("record", parents=[get_common_parser()])
+    recorder.set_defaults(
+        run_command=lambda args, config: seen.update(args=args, config=config)
+    )
+""",
+        )
+        use_application("my-app", package)
+        main_for("my-app", package)(["record"])
+        assert self._recorded()["config"]["x"] == 1
+        assert Path(self._recorded()["args"].config_file) == application().CONFIG_PATH
+
+    def test_a_command_that_reads_its_own_config_is_told_not_to_be_given_one(
+        self, package, tmp_path
+    ):
+        """`standalone_command=True`: the `test` command's arrangement, offered to all.
+
+        A command that manages its own config -- a test runner, a case generator that takes
+        several files -- would otherwise be handed a config it asked for nowhere, and one
+        read from a default it never chose.
+        """
+        self._commands_file(
+            package,
+            """
+seen = {}
+
+
+def add_commands(parser, commands):
+    own = commands.add_parser("own-config")
+    own.add_argument("files", nargs="*", type=Path)
+    own.set_defaults(
+        run_command=lambda args, **extra: seen.update(args=args, config=extra),
+        standalone_command=True,
+    )
+""",
+        )
+        use_application("my-app", package)
+        one = tmp_path / "a.toml"
+        main_for("my-app", package)(["own-config", str(one)])
+        assert self._recorded()["config"] == {}, "a standalone command gets no config"
+        assert self._recorded()["args"].files == [one]
+
+    def test_the_application_command_is_in_the_help_of_the_run(self, package, capsys):
+        """A command nobody can find in `--help` is a command nobody has."""
+        use_application("my-app", package)
+        self._commands_file(package, self.ADD_A_COMMAND)
+        with pytest.raises(SystemExit):
+            main_for("my-app", package)(["--help"])
+        listed = capsys.readouterr().out
+        assert "sum" in listed
+        assert "Add the numbers of a case" in listed
+        assert "usage: my-app" in listed
