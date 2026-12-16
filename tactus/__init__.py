@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Package to run the Destination Earth on Demand Extremes system."""
+"""Tactus: the engine an application built on it runs.
 
-from importlib.metadata import version
-from pathlib import Path
-
-from .aux_types import QuasiConstant
-
-
-class GeneralConstants(QuasiConstant):
-    """General package-related constants."""
-
-    PACKAGE_NAME = __name__
-    VERSION = version(__name__)
-    PACKAGE_DIRECTORY = Path(__file__).parent
+Tactus reads a config file, validates it against a schema, and runs the tasks and the
+suite that config names. It is used two ways: as its own command line, and as the package
+a command line of another application is built on -- which is why what a run is an
+instance of is not a fact about this package. See `tactus.application` for which
+application a process runs as, and `tactus.package_paths` for where the files of a
+package are.
+"""

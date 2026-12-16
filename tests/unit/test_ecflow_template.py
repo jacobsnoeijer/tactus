@@ -6,8 +6,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tactus import GeneralConstants
-from tactus.config_parser import BasicConfig, ConfigParserDefaults, ParsedConfig
+from tactus.config_parser import (
+    TACTUS_PATHS,
+    BasicConfig,
+    ConfigParserDefaults,
+    ParsedConfig,
+)
 from tactus.host_actions import TactusHost
 from tactus.logs import logger
 from tactus.scheduler import EcflowServer
@@ -58,7 +62,7 @@ class TestScheduler:
             "ARGS": "",
             "WRAPPER": "",
             "CONFIG": output_file,
-            "TACTUS_HOME": str(GeneralConstants.PACKAGE_DIRECTORY),
+            "TACTUS_HOME": str(TACTUS_PATHS.PACKAGE_DIRECTORY),
             "KEEP_WORKDIRS": False,
         }
 
@@ -147,7 +151,7 @@ def test_ymd_repeat(
         "ARGS": "bd_index_offset_dict={0: 'PT6H'}",
         "WRAPPER": "",
         "CONFIG": config_file,
-        "TACTUS_HOME": str(GeneralConstants.PACKAGE_DIRECTORY),
+        "TACTUS_HOME": str(TACTUS_PATHS.PACKAGE_DIRECTORY),
         "KEEP_WORKDIRS": "0",
     })
     os.chdir(prev_dir)

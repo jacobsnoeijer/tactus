@@ -28,7 +28,6 @@ class LogDefaults(QuasiConstant):
     """Defaults used for the logging system."""
 
     LEVEL = os.environ.get("TACTUS_LOGLEVEL", os.environ.get("LOGURU_LEVEL", "INFO"))
-    DIRECTORY = Path().home() / ".logs" / NAMESPACE
     RETENTION_TIME = "1 week"
     SINKS = {
         "console": sys.stderr,

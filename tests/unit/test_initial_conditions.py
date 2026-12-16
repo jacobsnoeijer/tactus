@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import tomlkit
 
-from tactus import GeneralConstants
+from tactus.config_parser import TACTUS_PATHS
 from tactus.derived_variables import set_times
 from tactus.initial_conditions import InitialConditions
 from tactus.toolbox import Platform
@@ -32,7 +32,7 @@ def parsed_config(tmp_directory, default_config):
             intp_bddir = "{tmp_directory}"
             archive = "{tmp_directory}"
         [platform]
-            tactus_home = "{GeneralConstants.PACKAGE_DIRECTORY}"
+            tactus_home = "{TACTUS_PATHS.PACKAGE_DIRECTORY}"
         """)
 
     config = config.copy(update=config_patch)
@@ -67,7 +67,7 @@ def set_mode(request):
 @pytest.fixture(
     params=[
         {
-            "general": {"tactus_home": str(GeneralConstants.PACKAGE_DIRECTORY)},
+            "general": {"tactus_home": str(TACTUS_PATHS.PACKAGE_DIRECTORY)},
         },
         {
             "file_templates": {
@@ -141,7 +141,7 @@ def test_find_initial_files_pertsurf(
     "param",
     [
         {
-            "general": {"tactus_home": str(GeneralConstants.PACKAGE_DIRECTORY)},
+            "general": {"tactus_home": str(TACTUS_PATHS.PACKAGE_DIRECTORY)},
         },
         {
             "perturbations": {

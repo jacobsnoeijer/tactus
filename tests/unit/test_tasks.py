@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import tomlkit
 
-from tactus import GeneralConstants
+from tactus.config_parser import TACTUS_PATHS
 from tactus.derived_variables import derived_variables, set_times
 from tactus.plugin import TactusPluginRegistry
 from tactus.tasks.archive import ArchiveHour, ArchiveStatic
@@ -66,7 +66,7 @@ def task_name_and_configs(request, default_config, tmp_directory):
             wrk = "{tmp_directory}"
             bindir = "{tmp_directory}/bin"
         [platform]
-            tactus_home = "{GeneralConstants.PACKAGE_DIRECTORY}"
+            tactus_home = "{TACTUS_PATHS.PACKAGE_DIRECTORY}"
             scratch = "{tmp_directory}"
             static_data = "{tmp_directory}"
             climdata = "{tmp_directory}"

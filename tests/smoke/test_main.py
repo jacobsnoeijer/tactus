@@ -13,7 +13,6 @@ import pytest
 import tomli
 
 import tactus.application
-from tactus import GeneralConstants
 from tactus.__main__ import main
 from tactus.argparse_wrapper import get_args_parser
 from tactus.config_parser import (
@@ -107,7 +106,7 @@ def _module_mockers(
 
 
 def test_package_executable_is_in_path():
-    assert shutil.which(GeneralConstants.PACKAGE_NAME)
+    assert shutil.which("tactus")
 
 
 @pytest.mark.parametrize("argv", [[], None])
@@ -166,7 +165,7 @@ def test_run_task_command(default_config, tmp_path):
         "--task",
         "Forecast",
         "--template",
-        str(GeneralConstants.PACKAGE_DIRECTORY / "tactus/templates/stand_alone.py"),
+        str(TACTUS_PATHS.PACKAGE_DIRECTORY / "tactus/templates/stand_alone.py"),
         "--job",
         f"{tmp_path.as_posix()}/forecast.job",
         "-o",

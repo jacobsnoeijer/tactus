@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import yaml
 
-from .config_parser import ConfigPaths, GeneralConstants
+from .config_parser import TACTUS_PATHS, ConfigPaths
 from .logs import logger
 from .os_utils import ping
 
@@ -228,7 +228,9 @@ def set_tactus_home(config, tactus_home=None):
 
     if tactus_home_from_config != "set-by-the-system":
         return tactus_home_from_config
-    return str(GeneralConstants.PACKAGE_DIRECTORY)
+    # Tactus's own installation, not the application's: this is the home that
+    # addresses the files shipped *with tactus*, which an application run uses too.
+    return str(TACTUS_PATHS.PACKAGE_DIRECTORY)
 
 
 class HostNotFoundError(ValueError):

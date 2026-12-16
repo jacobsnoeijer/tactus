@@ -14,7 +14,7 @@ from pathlib import Path
 
 import tomli
 
-from . import GeneralConstants
+from .application import application
 from .config_parser import BasicConfig, ConfigPaths, ParsedConfig
 from .datetime_utils import evaluate_date
 from .experiment import get_git_info
@@ -336,10 +336,12 @@ class TestCases:
             logger.info(" create: {}", outfile)
             BasicConfig(config["modifs"]).save_as(outfile)
 
-            base_file = (
-                str(GeneralConstants.PACKAGE_DIRECTORY)
-                + "/data/config_files/configurations/"
-                + item.get("base", case)
+            # The base case of a test is data of the project being run, which is why
+            # `my-app test` finds my_app's cases and `tactus test` tactus's.
+            base_file = str(
+                application().DATA_DIRECTORY
+                / "config_files/configurations"
+                / item.get("base", case)
             )
             base_file = f"?{base_file}" if os.path.exists(base_file) else ""
 

@@ -27,8 +27,7 @@ from json_schema_for_humans.generate import (
 )
 from toml_formatter.formatter import FormattedToml
 
-from . import GeneralConstants
-from .application import set_application
+from .application import application, set_application
 from .aux_types import BaseMapping, QuasiConstant
 from .datetime_utils import DatetimeConstants
 from .formatters import duration_format_validator, duration_slice_format_validator
@@ -41,8 +40,9 @@ from .toolbox import Platform
 #: Tactus's own files, in the layout every package built on tactus uses. They are
 #: resolved here, when the config machinery is loaded, and not in `package_paths`:
 #: `TACTUS_CONFIG_PATH` is read at that moment, and an application that has something
-#: to say about it gets to say it before this happens.
-TACTUS_PATHS = PackagePaths.of("tactus", GeneralConstants.PACKAGE_DIRECTORY)
+#: to say about it gets to say it before this happens. Whatever the run, this is where
+#: tactus's own copies of anything are -- an application's files are `application()`.
+TACTUS_PATHS = PackagePaths.of("tactus", Path(__file__).parent)
 
 
 class ConfigParserDefaults(QuasiConstant):
@@ -309,8 +309,14 @@ class ConfigPaths:
         path_info_main = path_info(list_paths, dirmap)
         path_info_config = path_info(list_config_paths, dirmap)
 
-        logger.info("tactus paths for host={}", host)
-        logger.info(" Package directory: {}", GeneralConstants.PACKAGE_DIRECTORY)
+        app = application()
+        logger.info("{} paths for host={}", app.PACKAGE_NAME, host)
+        # Both directories, because in a run of an application there are two
+        # installations whose files are in play and "where is this file" has to be
+        # answered against each: the application's, which is searched first, and
+        # tactus's, which supplies whatever the application leaves out.
+        logger.info(" Application directory: {}", app.PACKAGE_DIRECTORY)
+        logger.info(" Tactus directory: {}", TACTUS_PATHS.PACKAGE_DIRECTORY)
         logger.info(
             " Searchpaths: {}", [str(x) for x in ConfigPaths.CONFIG_DATA_SEARCHPATHS]
         )

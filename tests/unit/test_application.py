@@ -21,6 +21,7 @@ from tactus.application import application, describe_run, set_application_from_e
 from tactus.argparse_wrapper import get_args_parser
 from tactus.config_parser import (
     TACTUS_PATHS,
+    ConfigParserDefaults,
     ConfigPaths,
     PackagePaths,
     use_application,
@@ -257,6 +258,26 @@ class TestWhatARunSaysItIs:
         finally:
             logger.remove(sink)
         assert "something-else v0.0" in str(records[0])
+
+    def test_showing_paths_names_both_installations_whose_files_are_in_play(
+        self, app_directory
+    ):
+        """In an application run a path can have come from either of two packages.
+
+        This is the one place that used to answer with a single directory, which was
+        tactus's and read like it was the run's.
+        """
+        use_application("my-app", app_directory)
+        records = []
+        sink = logger.add(records.append, level="INFO")
+        try:
+            ConfigPaths.print(ConfigParserDefaults.CONFIG_PATH, "pytest")
+        finally:
+            logger.remove(sink)
+        text = "\n".join(str(record) for record in records)
+        assert "my-app paths for host=pytest" in text
+        assert f"Application directory: {app_directory}" in text
+        assert f"Tactus directory: {TACTUS_PATHS.PACKAGE_DIRECTORY}" in text
 
 
 class TestTheEntryPointOfAnApplication:

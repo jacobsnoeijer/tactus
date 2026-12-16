@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from tactus.config_parser import GeneralConstants
+from tactus.config_parser import TACTUS_PATHS
 from tactus.host_actions import (
     AmbigiousHostError,
     HostNotFoundError,
@@ -221,12 +221,12 @@ def test_set_tactus_home_from_config():
 
 def test_set_tactus_home_missing_in_config():
     tactus_home = set_tactus_home({})
-    assert tactus_home == str(GeneralConstants.PACKAGE_DIRECTORY)
+    assert tactus_home == str(TACTUS_PATHS.PACKAGE_DIRECTORY)
 
 
 def test_set_tactus_home_set_by_the_system():
     tactus_home = set_tactus_home({"platform.tactus_home": "set-by-the-system"})
-    assert tactus_home == str(GeneralConstants.PACKAGE_DIRECTORY)
+    assert tactus_home == str(TACTUS_PATHS.PACKAGE_DIRECTORY)
 
 
 @pytest.fixture

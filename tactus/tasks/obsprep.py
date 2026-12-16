@@ -39,7 +39,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping
 
-from ..config_parser import GeneralConstants
+from ..config_parser import TACTUS_PATHS
 from ..datetime_utils import as_datetime, as_timedelta, split_date
 from ..logs import logger
 from ..obs_utils import Observations
@@ -70,7 +70,7 @@ class ObsPrep(Task):
         self.obsoul_merge_script = self.platform.substitute(
             config.get(
                 "da.obsoul_merge_script",
-                GeneralConstants.PACKAGE_DIRECTORY / "aux" / "obsoul_merge.pl",
+                TACTUS_PATHS.PACKAGE_DIRECTORY / "aux" / "obsoul_merge.pl",
             )
         )
 

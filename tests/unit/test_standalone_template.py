@@ -3,16 +3,16 @@
 
 import os
 
-from tactus import GeneralConstants
-from tactus.logs import logger  # Use tactus's own configs for logger
+from tactus.config_parser import TACTUS_PATHS
+from tactus.logs import NAMESPACE, logger
 from tactus.templates.stand_alone import default_main
 
-logger.enable("tactus")
+logger.enable(NAMESPACE)
 
 
 class TestStandalone:
     def test_standalone_template(self, tmp_directory, default_config):
-        tactus_home = str(GeneralConstants.PACKAGE_DIRECTORY)
+        tactus_home = str(TACTUS_PATHS.PACKAGE_DIRECTORY)
         task_config = default_config.copy(
             update={
                 "submission": {

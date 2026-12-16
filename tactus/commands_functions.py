@@ -15,7 +15,7 @@ import yaml
 from toml_formatter.formatter import FormattedToml
 from troika.connections.ssh import SSHConnection
 
-from . import GeneralConstants
+from .application import application
 from .cleaning import CleanTactus
 from .config_parser import (
     BasicConfig,
@@ -385,7 +385,9 @@ def show_config(args, config):
     """
     logger.info("Printing requested configs...")
 
-    pyproject_toml = GeneralConstants.PACKAGE_DIRECTORY.parent / "pyproject.toml"
+    # The project being shown is the application's: this is where its
+    # `[tool.toml-formatter]` settings are, if it has any.
+    pyproject_toml = application().PACKAGE_DIRECTORY.parent / "pyproject.toml"
 
     pkg_configs = (
         BasicConfig.from_file(pyproject_toml)
