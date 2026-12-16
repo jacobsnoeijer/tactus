@@ -28,6 +28,7 @@ from json_schema_for_humans.generate import (
 from toml_formatter.formatter import FormattedToml
 
 from . import GeneralConstants
+from .application import set_application
 from .aux_types import BaseMapping, QuasiConstant
 from .datetime_utils import DatetimeConstants
 from .formatters import duration_format_validator, duration_slice_format_validator
@@ -125,10 +126,9 @@ def use_package(
     decides how a config is validated, in this process and -- because tactus forwards
     the schema path it resolved -- in every job it submits.
 
-    An application or plug-in calls this once, in its package, at import. Every way
-    into a run goes through the package of the code it runs: the command line
-    directly, a task through the plug-in that holds it, a job through the container it
-    was written from.
+    A plug-in calls this once, in its package, at import. A package that is an
+    application -- the one a user's command line belongs to -- calls `use_application`,
+    which does this and says so.
 
     Args:
         package: The package, by name or as the `PackagePaths` of it -- the second
@@ -140,11 +140,51 @@ def use_package(
     Returns:
         PackagePaths: The paths of `package`, including the ones it does not have.
     """
-    paths = (
-        package
-        if isinstance(package, PackagePaths)
-        else PackagePaths.of(package, package_directory)
-    )
+    return _register(_paths_of(package, package_directory))
+
+
+def use_application(
+    package: "str | PackagePaths", package_directory: Optional[Path] = None
+) -> PackagePaths:
+    """Make a package's files part of this process, and run this process as that package.
+
+    `use_package` first: an application's data and schema files are searched before
+    tactus's copies. Then the part a plug-in has no use for, which is that everything
+    answering "which run is this" starts answering it about this package -- the name in
+    a log banner and on a command line, `--version`, the config a run reads when `-c` is
+    missing, the directory a run writes logs to, the project whose files `tactus test`
+    and `tactus show config` are looking at. Tactus ships one set of job containers, and
+    it forwards this choice to the jobs it submits, so a task runs as the application
+    that submitted it rather than as tactus.
+
+    An application calls this once, in its package, at import: every way into a run goes
+    through the package of the code it runs, the command line directly, and a job through
+    the `TACTUS_APPLICATION` it was handed.
+
+    Args:
+        package: The package, by name or as the `PackagePaths` of it.
+        package_directory (Path, optional): Where the package is, if it is named and
+            the caller knows.
+
+    Returns:
+        PackagePaths: The paths of `package`, as `use_package` returns them.
+    """
+    paths = _register(_paths_of(package, package_directory))
+    set_application(paths)
+    return paths
+
+
+def _paths_of(
+    package: "str | PackagePaths", package_directory: Optional[Path] = None
+) -> PackagePaths:
+    """The paths of `package`, whether it was named or already described."""
+    if isinstance(package, PackagePaths):
+        return package
+    return PackagePaths.of(package, package_directory)
+
+
+def _register(paths: PackagePaths) -> PackagePaths:
+    """Put the data and schema files at `paths` where a run looks for them."""
     data_directory = str(paths.DATA_DIRECTORY)
     searched = {str(path) for path in ConfigPaths.CONFIG_DATA_SEARCHPATHS}
     if paths.DATA_DIRECTORY.is_dir() and data_directory not in searched:

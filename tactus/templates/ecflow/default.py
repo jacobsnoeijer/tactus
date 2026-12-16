@@ -1,4 +1,10 @@
-"""Default ecflow container."""
+"""The container an ecflow task runs.
+
+Like the stand-alone one, this is a file tactus ships that runs in a fresh process on a
+compute node, and everything the run needs is handed to it as an ecflow variable -- the
+task, the config, the schema that was in effect at submission, and the application that
+submitted it.
+"""
 
 import os
 
@@ -7,20 +13,22 @@ try:
 except ModuleNotFoundError:
     ecf = None
 
-from tactus.config_parser import (
-    GeneralConstants,
-    ParsedConfig,
-    get_main_json_schema,
-)
+from tactus.application import describe_run, set_application_from_environment
+from tactus.config_parser import ParsedConfig, get_main_json_schema
 from tactus.derived_variables import derived_variables
 from tactus.eps.eps_setup import get_member_config
 from tactus.host_actions import TactusHost
-from tactus.logs import LogDefaults, LoggerHandlers, logger
+from tactus.logs import NAMESPACE, LogDefaults, LoggerHandlers, logger
 from tactus.scheduler import EcflowClient, EcflowServer, EcflowTask
 from tactus.submission import ProcessorLayout
 from tactus.tasks.discover_task import get_task
 
-logger.enable(GeneralConstants.PACKAGE_NAME)
+# The application that submitted this task, before anything of it is asked for: its
+# package holds the task code and says where its files are.
+application = set_application_from_environment()
+
+# Tactus's own module code logs under its own name, whoever the run belongs to.
+logger.enable(NAMESPACE)
 
 
 def query_ecflow_variable(client, ecf_name: str, variable: str):
@@ -182,7 +190,7 @@ def default_main(kwargs: dict):
 
 
 if __name__ == "__main__":
-    logger.info("Running {} v{}", GeneralConstants.PACKAGE_NAME, GeneralConstants.VERSION)
+    logger.info("Running {}", describe_run())
     # Get ecflow variables
     kwargs_main = parse_ecflow_vars()
     default_main(kwargs_main)

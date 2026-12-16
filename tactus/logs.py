@@ -15,15 +15,20 @@ from pathlib import Path
 import humanize
 from loguru import logger
 
-from . import GeneralConstants
+from .application import application
 from .aux_types import QuasiConstant
+
+#: The namespace of tactus's own modules. Not the application's name: a log record is
+#: filtered by the module that wrote it, and the modules that write them are tactus's
+#: whoever the run belongs to. An application that wants to see them enables this.
+NAMESPACE = __name__.partition(".")[0]
 
 
 class LogDefaults(QuasiConstant):
     """Defaults used for the logging system."""
 
     LEVEL = os.environ.get("TACTUS_LOGLEVEL", os.environ.get("LOGURU_LEVEL", "INFO"))
-    DIRECTORY = Path().home() / ".logs" / GeneralConstants.PACKAGE_NAME
+    DIRECTORY = Path().home() / ".logs" / NAMESPACE
     RETENTION_TIME = "1 week"
     SINKS = {
         "console": sys.stderr,
@@ -90,21 +95,39 @@ class LoggerHandlers(Sequence):
         return len(self.handlers)
 
 
-def log_elapsed_time(
-    package_name=GeneralConstants.PACKAGE_NAME, version=GeneralConstants.VERSION, **kwargs
-):
-    """Return a decorator that logs beginning, exit and elapsed time of function."""
+def log_elapsed_time(package_name=None, version=None, **kwargs):
+    """Return a decorator that logs beginning, exit and elapsed time of function.
+
+    Args:
+        package_name (str, optional): What to call the run. Left out, as it normally
+            is, this is the application the process runs as.
+        version (str, optional): Which version of it to say, likewise.
+        **kwargs: `name` to use a fixed phrase instead of the run's own.
+    """
 
     def log_elapsed_time_decorator(function):
         """Wrap `function` and log beginning, exit and elapsed time."""
-        name = kwargs.get("name", function.__name__)
-        if function.__name__ == "main":
-            name = f"{package_name} v{version}"
-            cmd = f"{' '.join([package_name, *sys.argv[1:]])}"
-            name = f'{name} --> "{cmd}"'
+
+        def name_of_run():
+            """Announce the run, at the moment it starts.
+
+            Read here rather than when the decorator is applied, because an application
+            package says what it is *after* it imported tactus: a name fixed at import
+            would always be tactus's, and `my_app` would log itself as something else.
+            """
+            if "name" in kwargs:
+                return kwargs["name"]
+            if function.__name__ != "main":
+                return function.__name__
+            app = application()
+            name = package_name or app.PACKAGE_NAME
+            announced_version = version or app.VERSION
+            command = " ".join([name, *sys.argv[1:]])
+            return f'{name} v{announced_version} --> "{command}"'
 
         @wraps(function)
         def wrapper(*args, **kwargs):
+            name = name_of_run()
             logger.opt(colors=True).info("<blue>Start {}</blue>", name)
 
             t_start = time.time()
@@ -165,4 +188,4 @@ class InterceptHandler(builtin_logging.Handler):
 logger.configure(handlers=LoggerHandlers())
 # Disable logger by defalt in case the project is used as a library. Leave it for the user
 # to enable it if they so wish.
-logger.disable(GeneralConstants.PACKAGE_NAME)
+logger.disable(NAMESPACE)

@@ -2,12 +2,15 @@
 """Unit tests for the config file parsing module."""
 
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import tomlkit
 
+import tactus.application
 from tactus.config_parser import (
+    TACTUS_PATHS,
     ConfigParserDefaults,
     ConfigPaths,
     ParsedConfig,
@@ -228,14 +231,12 @@ class TestSubmission:
         with pytest.raises(KeyError, match="'nprocy'"):
             config["namelist.nprocy"]
 
-    def test_a_standalone_job_gets_the_schema_path_of_the_submission(
-        self, default_config, tmp_directory, monkeypatch
-    ):
-        """The job parses its config again: it must not have to guess the schema."""
-        monkeypatch.setattr(ConfigPaths, "SCHEMAS_SEARCHPATHS", ["placeholder"])
-        use_schema_file(Path(tmp_directory))
-        chosen = job_schema_searchpath()
+    def _standalone_job(self, default_config, tmp_directory, name: str) -> str:
+        """Write a stand-alone job for the `UnitTest` task, and return its text.
 
+        What a job is *told* is what a task can not work out for itself on a compute
+        node, which is what the tests using this are about.
+        """
         config = default_config.copy(
             update={
                 "submission": {
@@ -253,14 +254,46 @@ class TestSubmission:
             update={"platform": {"scratch": tmp_directory, "unix_group": ""}}
         )
         config = config.copy(update=set_times(config))
-        task_job = Path(tmp_directory, "SchemaPath.job")
+        task_job = Path(tmp_directory, f"{name}.job")
         sub = NoSchedulerSubmission(TaskSettings(config))
         sub.submit(
             "UnitTest",
             config,
             "tactus/templates/stand_alone.py",
             task_job,
-            Path(tmp_directory, "SchemaPath.log"),
+            Path(tmp_directory, f"{name}.log"),
             create_only=True,
         )
-        assert f'export TACTUS_SCHEMAS_DIR="{chosen}"' in task_job.read_text()
+        return task_job.read_text()
+
+    def test_a_standalone_job_gets_the_schema_path_of_the_submission(
+        self, default_config, tmp_directory, monkeypatch
+    ):
+        """The job parses its config again: it must not have to guess the schema."""
+        monkeypatch.setattr(ConfigPaths, "SCHEMAS_SEARCHPATHS", ["placeholder"])
+        use_schema_file(Path(tmp_directory))
+        chosen = job_schema_searchpath()
+        assert f'export TACTUS_SCHEMAS_DIR="{chosen}"' in self._standalone_job(
+            default_config, tmp_directory, "SchemaPath"
+        )
+
+    def test_a_standalone_job_is_told_which_application_it_runs_as(
+        self, default_config, tmp_directory
+    ):
+        """The container is tactus's own file; the name says whose task it is running."""
+        assert 'export TACTUS_APPLICATION="tactus"' in self._standalone_job(
+            default_config, tmp_directory, "Application"
+        )
+
+    def test_a_standalone_job_forwards_the_application_that_submitted_it(
+        self, default_config, tmp_directory, monkeypatch
+    ):
+        """Not the name of the package the code happens to be in, but of the run."""
+        monkeypatch.setattr(
+            tactus.application,
+            "_active",
+            replace(TACTUS_PATHS, PACKAGE_NAME="my-app"),
+        )
+        assert 'export TACTUS_APPLICATION="my-app"' in self._standalone_job(
+            default_config, tmp_directory, "Application"
+        )

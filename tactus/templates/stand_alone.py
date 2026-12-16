@@ -1,20 +1,29 @@
-"""NoSchedulerTemplate."""
+"""The container a stand-alone (no scheduler) job runs.
+
+Written out by `submission.py` as a shell script that exports what the task needs and
+then runs this file, so everything a run needs to know about itself arrives in the
+environment: which task, which config, which schema validated it, and -- since a task's
+code is rarely in tactus itself -- which application submitted it.
+"""
 
 import os
 
-from tactus.config_parser import (
-    GeneralConstants,
-    ParsedConfig,
-    get_main_json_schema,
-)
+from tactus.application import describe_run, set_application_from_environment
+from tactus.config_parser import ParsedConfig, get_main_json_schema
 from tactus.derived_variables import derived_variables, set_times
 from tactus.eps.eps_setup import get_member_config
 from tactus.host_actions import TactusHost
-from tactus.logs import logger  # Use tactus's own configs for logger
+from tactus.logs import NAMESPACE, logger
 from tactus.submission import ProcessorLayout, TaskSettings
 from tactus.tasks.discover_task import get_task
 
-logger.enable("tactus")
+# The application first, before anything of it is asked for: its package is where its
+# tasks and its data files are, and importing it is how it says so. A command line does
+# not need this, because it started by importing the application it runs as.
+set_application_from_environment()
+
+# Tactus's own module code logs under its own name, whoever the run belongs to.
+logger.enable(NAMESPACE)
 
 
 def default_main(task: str, config_file: str, tactus_home: str):
@@ -73,7 +82,7 @@ def default_main(task: str, config_file: str, tactus_home: str):
 
 
 if __name__ == "__main__":
-    logger.info("Running {} v{}", GeneralConstants.PACKAGE_NAME, GeneralConstants.VERSION)
+    logger.info("Running {}", describe_run())
     default_main(
         task=os.environ["STAND_ALONE_TASK_NAME"],
         config_file=os.environ["STAND_ALONE_TASK_CONFIG"],

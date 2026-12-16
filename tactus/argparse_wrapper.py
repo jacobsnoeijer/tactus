@@ -4,7 +4,7 @@
 import argparse
 from pathlib import Path
 
-from . import GeneralConstants
+from .application import application
 from .commands_functions import (
     create_compile_exp,
     create_exp,
@@ -23,7 +23,7 @@ from .commands_functions import (
     show_schemas,
     start_suite,
 )
-from .config_parser import ConfigParserDefaults
+from .config_parser import TACTUS_PATHS
 from .namelist import NamelistConverter, get_namelist_type_options
 from .test_runner import run_test
 
@@ -60,17 +60,18 @@ def get_common_parser(config_file_required=False):
             "--config-file",
             "-c",
             metavar="CONFIG_FILE_PATH",
-            default=ConfigParserDefaults.CONFIG_PATH,
+            default=application().CONFIG_PATH,
             type=Path,
             help=(
                 "Path to the config file. The default is whichever of the "
                 + "following is first encountered: "
-                + "(i) The value of the 'TACTUS_CONFIG_PATH' envvar or "
-                + "(ii) './config.toml'. If both (i) and (ii) are missing, "
-                + "then the default will become "
+                + "(i) the config named by the '<PACKAGE>_CONFIG_PATH' envvar of "
+                "the application that is running - 'TACTUS_CONFIG_PATH' for tactus "
+                "itself - (ii) the config that application ships. A run of a stand-"
+                "alone tactus therefore defaults to "
                 + "'"
-                + f"{ConfigParserDefaults.PACKAGE_CONFIG_PATH}"
-                + "'"
+                + f"{application().PACKAGE_CONFIG_PATH}"
+                + "'."
             ),
         )
     common_parser.add_argument(
@@ -105,16 +106,21 @@ def get_common_parser(config_file_required=False):
     return common_parser
 
 
-def get_args_parser(program_name=GeneralConstants.PACKAGE_NAME):
+def get_args_parser(program_name=None):
     """Build and return the argument parser.
 
     Args:
-        program_name (str): The name of the program.
+        program_name (str, optional): The name to build the parser under. Left out, it
+            is the name of the application this process runs as, which is what lets a
+            package built on tactus have its own command line without writing a parser:
+            `my-app --help` and `tactus --help` are the same parser, answering about
+            whichever application started the process.
 
     Returns:
         argparse.ArgumentParser: The configured argument parser.
 
     """
+    program_name = program_name or application().PACKAGE_NAME
     common_parser = get_common_parser(config_file_required=False)
     common_parser_config_file_required = get_common_parser(config_file_required=True)
 
@@ -131,7 +137,7 @@ def get_args_parser(program_name=GeneralConstants.PACKAGE_NAME):
         "--version",
         "-v",
         action="version",
-        version="%(prog)s v" + GeneralConstants.VERSION,
+        version="%(prog)s v" + application().VERSION,
     )
 
     # Configure the main parser to handle the commands
@@ -158,7 +164,7 @@ def get_args_parser(program_name=GeneralConstants.PACKAGE_NAME):
         help="Template",
         required=False,
         type=Path,
-        default=GeneralConstants.PACKAGE_DIRECTORY / "templates/stand_alone.py",
+        default=TACTUS_PATHS.PACKAGE_DIRECTORY / "templates/stand_alone.py",
     )
     parser_run.add_argument(
         "--job", dest="task_job", type=Path, help="Task job file", required=False

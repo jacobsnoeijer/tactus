@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from tactus.application import application
 from tactus.config_parser import ParsedConfig, job_schema_searchpath
 from tactus.derived_variables import derived_variables
 from tactus.logs import logger
@@ -15,9 +16,10 @@ from tactus.tasks.discover_task import load_task_index
 from tactus.toolbox import FileManager, Platform
 
 #: The variables an ecflow job script is expected to export. Most of them are set
-#: by ecflow itself; `TACTUS_SCHEMAS_DIR` is set when the suite is defined, from
-#: the schema search path the submission used, so that a job validates its config
-#: against the schema that was in effect when it was created.
+#: by ecflow itself; `TACTUS_SCHEMAS_DIR` and `TACTUS_APPLICATION` are set when the
+#: suite is defined, from what the submission used: a job re-validates its config
+#: against the schema that was in effect when it was created, and says which
+#: application it was created by.
 ECFLOW_JOB_VARIABLES = (
     "ECF_HOST",
     "ECF_PORT",
@@ -40,6 +42,7 @@ ECFLOW_JOB_VARIABLES = (
     "CONFIG",
     "TACTUS_HOME",
     "TACTUS_SCHEMAS_DIR",
+    "TACTUS_APPLICATION",
     "KEEP_WORKDIRS",
     "MEMBER",
     "TACTUS_TASK",
@@ -423,6 +426,12 @@ class TaskSettings(object):
                 # was used at submission rather than let it guess.
                 file_handler.write(
                     f'export TACTUS_SCHEMAS_DIR="{job_schema_searchpath()}"\n'
+                )
+                # ... and tell it which application it is a task of: the container it
+                # runs is tactus's own file, and the name is all it needs to import the
+                # package that holds its task code and its files.
+                file_handler.write(
+                    f'export TACTUS_APPLICATION="{application().PACKAGE_NAME}"\n'
                 )
                 if member is not None:
                     file_handler.write(f"export STAND_ALONE_MEMBER={member}\n")

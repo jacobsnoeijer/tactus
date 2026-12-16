@@ -5,16 +5,19 @@ import itertools
 import os
 import shutil
 from contextlib import redirect_stderr, redirect_stdout, suppress
+from dataclasses import replace
 from io import StringIO
 from unittest import mock
 
 import pytest
 import tomli
 
+import tactus.application
 from tactus import GeneralConstants
 from tactus.__main__ import main
 from tactus.argparse_wrapper import get_args_parser
 from tactus.config_parser import (
+    TACTUS_PATHS,
     ConfigFileValidationError,
     ConfigParserDefaults,
 )
@@ -42,13 +45,13 @@ def fixture_config_path(tmp_path_factory: pytest.TempPathFactory):
 def _module_mockers(
     module_mocker, default_config, config_path, tmp_path_factory: pytest.TempPathFactory
 ):
-    # Patching ConfigParserDefaults.CONFIG_PATH so tests use the generated config
-    module_mocker.patch(
-        "tactus.config_parser.ConfigParserDefaults.__class__.__setattr__",
-        new=type.__setattr__,
-    )
-    module_mocker.patch(
-        "tactus.config_parser.ConfigParserDefaults.CONFIG_PATH", new=config_path
+    # A run without `-c` reads the default config of the application it runs as, so
+    # "use this config" means being an application whose packaged config is it. (The
+    # files of tactus itself are still the ones under test: only CONFIG_PATH is moved.)
+    module_mocker.patch.object(
+        tactus.application,
+        "_active",
+        replace(TACTUS_PATHS, CONFIG_PATH=config_path),
     )
 
     original_no_scheduler_submission_submit_method = NoSchedulerSubmission.submit
