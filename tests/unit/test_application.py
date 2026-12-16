@@ -17,7 +17,12 @@ from loguru import logger
 import tactus
 import tactus.application
 from tactus.__main__ import main_for
-from tactus.application import application, describe_run, set_application_from_environment
+from tactus.application import (
+    application,
+    describe_run,
+    registered_package,
+    set_application_from_environment,
+)
 from tactus.argparse_wrapper import get_args_parser
 from tactus.config_parser import (
     TACTUS_PATHS,
@@ -46,6 +51,7 @@ def stand_alone_run(monkeypatch):
     """
     monkeypatch.setattr(tactus.application, "_active", None)
     monkeypatch.setattr(tactus.application, "_DEFAULT", None)
+    monkeypatch.setattr(tactus.application, "_registered", {})
     schemas = ConfigPaths.SCHEMAS_SEARCHPATHS[:]
     data = ConfigPaths.CONFIG_DATA_SEARCHPATHS[:]
     yield None
@@ -337,17 +343,39 @@ class TestAJobIsToldWhichApplicationItRunsAs:
         # ... and importing it is also what puts its files in front
         assert Path(ConfigPaths.SCHEMAS_SEARCHPATHS[0]) == app.SCHEMAS_DIRECTORY
 
-    def test_a_package_that_only_says_where_its_files_are_leaves_the_job_alone(
+    def test_a_package_named_for_a_job_claims_it_however_it_registered(
         self, installed_app, monkeypatch
     ):
-        """The name in a job's log is not something a plug-in gets to choose."""
+        """`use_package` is enough: the variable is what makes a run belong to it.
+
+        A package that says only where its files are still has its tasks in it, and a job
+        that was told its name can not run those tasks without claiming it -- which is the
+        choice the submitting process already made on the user's behalf.
+        """
         package = installed_app(claims_to_be_the_run=False)
         monkeypatch.setenv("TACTUS_APPLICATION", "fake_app")
-        assert set_application_from_environment().PACKAGE_NAME == "tactus"
-        # ... and its files are in front, which is all a plug-in asked for
-        assert Path(ConfigPaths.SCHEMAS_SEARCHPATHS[0]) == (
-            package / "data/config_files/config_file_schemas"
-        )
+        app = set_application_from_environment()
+        assert app.PACKAGE_NAME == "fake_app"
+        assert package == app.PACKAGE_DIRECTORY
+        assert describe_run().startswith("fake_app ")
+
+    def test_a_package_that_registers_nothing_is_not_an_application(self, monkeypatch):
+        """An import that answers nothing about tactus files can not be a run either."""
+        monkeypatch.setenv("TACTUS_APPLICATION", "json")
+        with pytest.raises(RuntimeError) as error:
+            set_application_from_environment()
+        assert "TACTUS_APPLICATION=json" in str(error.value)
+
+    def test_a_plugin_untouched_by_the_variable_renames_nothing(self, installed_app):
+        """A package that is not the one named stays a plug-in: files, no claim.
+
+        That is the whole difference between `use_package` and `use_application`, and it is
+        the reason a plug-in can be built on tactus without taking over the run.
+        """
+        package = installed_app(claims_to_be_the_run=False)
+        use_package("fake_app", package)
+        assert application().PACKAGE_NAME == "tactus"
+        assert registered_package("fake_app") is not None
 
     def test_a_job_nothing_named_runs_as_tactus(self, monkeypatch):
         monkeypatch.delenv("TACTUS_APPLICATION", raising=False)
@@ -402,6 +430,19 @@ class TestAJobIsToldWhichApplicationItRunsAs:
         from tactus.submission import ECFLOW_JOB_VARIABLES
 
         assert "TACTUS_APPLICATION" in ECFLOW_JOB_VARIABLES
+
+    def test_a_name_no_package_answers_to_says_so_with_the_variable_that_named_it(
+        self, monkeypatch
+    ):
+        """A job whose application is not installed here fails on the name, not later.
+
+        Its tasks are in the package that is missing, so running on as tactus would only
+        move the failure to a `task not found` somewhere far from the cause.
+        """
+        monkeypatch.setenv("TACTUS_APPLICATION", "no_such_application")
+        with pytest.raises(ModuleNotFoundError) as error:
+            set_application_from_environment()
+        assert "TACTUS_APPLICATION=no_such_application" in str(error.value)
 
 
 class TestTheHomesAConfigIsGiven:

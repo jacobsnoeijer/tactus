@@ -13,7 +13,9 @@ resolved where it can not be:
   `python -m adder <command>` both start that way;
 - a job on a compute node is a fresh process that runs a container tactus ships, so it
   is told by `TACTUS_APPLICATION`, which tactus exports next to `TACTUS_SCHEMAS_DIR`, and
-  it answers that by importing the package: `set_application_from_environment`;
+  it answers that by importing the package it names: `set_application_from_environment`.
+  The variable makes the claim, so it does not matter whether the package registered
+  itself as an application or only as a source of files;
 - a process that says neither runs as tactus, which is what a stand-alone tactus run
   and every unit test of tactus itself are.
 
@@ -44,6 +46,52 @@ _DEFAULT: Optional[PackagePaths] = None
 
 #: The application of this process, set by `set_application`.
 _active: Optional[PackagePaths] = None
+
+#: Every package this process has taken files from, by import name. Filled by
+#: `tactus.config_parser._register` as `use_package` and `use_application` run.
+_registered: dict[str, PackagePaths] = {}
+
+
+def register_package_paths(paths: PackagePaths) -> None:
+    """Remember that this process took the files of the package `paths` describes.
+
+    `tactus.config_parser._register` calls it for every package that registers, an
+    application or a plug-in. It is what lets `set_application_from_environment` claim a
+    package under the paths it actually registered -- which may have been derived from a
+    directory its own package knew about -- rather than under a guess made here.
+
+    Args:
+        paths (PackagePaths): The paths of the package, as it registered them.
+    """
+    _registered[_as_import_name(paths.PACKAGE_NAME)] = paths
+
+
+def registered_package(name: str) -> Optional[PackagePaths]:
+    """Look up a package this process took files from, by name.
+
+    Args:
+        name (str): The package, by import name or by the name of its command.
+
+    Returns:
+        Optional[PackagePaths]: The paths it registered, or None if it never did.
+    """
+    return _registered.get(_as_import_name(name))
+
+
+def _as_import_name(name: str) -> str:
+    """Spell `name` the way a package is imported, which is how it is stored.
+
+    A distribution is often named with dashes where its module is named with underscores,
+    and the two are used interchangeably by callers and by config; underscores are what
+    the comparison is made on, both when storing and when looking up.
+
+    Args:
+        name (str): A package name, in either spelling.
+
+    Returns:
+        str: The same name with dashes replaced by underscores.
+    """
+    return name.replace("-", "_")
 
 
 def application() -> PackagePaths:
@@ -82,27 +130,52 @@ def set_application_from_environment() -> PackagePaths:
     A job needs this and a command line does not: `tactus run` is started by a user who
     has already imported the application they are running, whereas a job is a fresh
     interpreter running one of the containers tactus ships, which are the same whoever
-    submitted them. Nothing is read out of the variable except a package name -- as it is
-    imported -- and importing that package is how the application tells this process what
-    it is, so a package that does not say so, saying only where its files are, leaves the
-    job running as tactus, which is what it did before there was a choice.
+    submitted them. Nothing is read out of the variable except a package name, and the
+    name is acted on by importing the package: its files join the run and the run becomes
+    its. So the claim is the variable's, not the package's -- a package that says of
+    itself only where its files are, registering with `use_package` rather than
+    `use_application`, is still the application of a job that was told its name.
 
     A container calls this where its run starts, before the config is read: an
     application's place on tactus's search paths is only a list, so what matters is that
-    the import happens before anything of the application is looked for. The one thing
-    that can not be moved this late is a default config path -- `tactus.config_parser`
-    resolves it on import -- which is why an application sets `TACTUS_CONFIG_PATH` in its
-    own package rather than here. A job never needs it: its config is named for it.
+    the import happens before anything of the application is looked for -- its schema
+    files, the config its command line would have defaulted to, the tasks a config names.
+    A job is told its config anyway, but a run of `python -m tactus` with the variable
+    set is not, and reads the application's default rather than tactus's.
+
+    A name that no package answers to, or one that imports without registering any files,
+    stops the job rather than running it as tactus: the tasks of the run are in the
+    package that is missing, so continuing would only move the failure to somewhere less
+    obvious.
 
     Returns:
         PackagePaths: The application of this process, which is tactus's own when nothing
             is named or when tactus is.
+
+    Raises:
+        ModuleNotFoundError: If no package on this interpreter answers to the name.
+        RuntimeError: If the package does not register files with tactus at all, which is
+            what a caller that is neither an application nor a plug-in does.
     """
     name = os.environ.get(ENVVAR)
     # An import name has no dashes, so the replace is a no-op unless a caller described
     # its package by the name of the command rather than the name of the module.
-    if name and name.replace("-", "_") != application().PACKAGE_NAME.replace("-", "_"):
-        importlib.import_module(name.replace("-", "_"))
+    if name and _as_import_name(name) != _as_import_name(application().PACKAGE_NAME):
+        module_name = _as_import_name(name)
+        try:
+            importlib.import_module(module_name)
+        except ModuleNotFoundError as error:
+            raise ModuleNotFoundError(
+                f"{ENVVAR}={name}, but no package of that name is installed here"
+            ) from error
+        paths = registered_package(module_name)
+        if paths is None:
+            raise RuntimeError(
+                f"{ENVVAR}={name}, but importing {module_name} registered no files with "
+                "tactus: a package that is run as an application has to call "
+                "tactus.config_parser.use_package or use_application from itself"
+            )
+        set_application(paths)
     return application()
 
 

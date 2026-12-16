@@ -27,7 +27,7 @@ from json_schema_for_humans.generate import (
 )
 from toml_formatter.formatter import FormattedToml
 
-from .application import application, set_application
+from .application import application, register_package_paths, set_application
 from .aux_types import BaseMapping, QuasiConstant
 from .datetime_utils import DatetimeConstants
 from .formatters import duration_format_validator, duration_slice_format_validator
@@ -37,11 +37,11 @@ from .os_utils import resolve_path_relative_to_package
 from .package_paths import PackagePaths
 from .toolbox import Platform
 
-#: Tactus's own files, in the layout every package built on tactus uses. They are
-#: resolved here, when the config machinery is loaded, and not in `package_paths`:
-#: `TACTUS_CONFIG_PATH` is read at that moment, and an application that has something
-#: to say about it gets to say it before this happens. Whatever the run, this is where
-#: tactus's own copies of anything are -- an application's files are `application()`.
+#: Tactus's own files, in the layout every package built on tactus uses. These are the
+#: files of *this* package, so resolving them here, when the config machinery is loaded,
+#: can not be too early: `TACTUS_CONFIG_PATH` is read at that moment, which is the one
+#: thing a user of tactus as a library has to have set before importing it. Which package
+#: a run belongs to is a different question and is answered later, by `application()`.
 TACTUS_PATHS = PackagePaths.of("tactus", Path(__file__).parent)
 
 
@@ -185,6 +185,7 @@ def _paths_of(
 
 def _register(paths: PackagePaths) -> PackagePaths:
     """Put the data and schema files at `paths` where a run looks for them."""
+    register_package_paths(paths)
     data_directory = str(paths.DATA_DIRECTORY)
     searched = {str(path) for path in ConfigPaths.CONFIG_DATA_SEARCHPATHS}
     if paths.DATA_DIRECTORY.is_dir() and data_directory not in searched:

@@ -78,16 +78,19 @@ Tactus finds that directory once the application registers its package, which is
 one line in `myapp/__init__.py`:
 
 ```python
-from tactus.config_parser import use_package
+from tactus.config_parser import use_application
 
-MYAPP = use_package("myapp")
+MYAPP = use_application("myapp")
 ```
 
 That call puts the application's data and its schema files in front of tactus's own
-copies, and returns where everything is - `MYAPP.SCHEMAS_DIRECTORY`,
-`MYAPP.CONFIG_PATH` and the rest, derived from the layout shown above rather than
-spelled out again. A run of an application that is not imported, and anyone trying a
-directory out, says the same thing with `--schema-file` or `TACTUS_SCHEMA_FILE`.
+copies, and says that this process runs as `myapp` - see the "Building an application
+on tactus" doc page for what follows from that, including how a submitted job learns it.
+It returns where everything is - `MYAPP.SCHEMAS_DIRECTORY`, `MYAPP.CONFIG_PATH` and the
+rest, derived from the layout shown above rather than spelled out again. A package that
+only contributes schema files, without claiming the run, calls `use_package` instead; a
+run of an application that is not imported, and anyone trying a directory out, says the
+same thing with `--schema-file` or `TACTUS_SCHEMA_FILE`.
 
 A config validated with it needs no dates, no domain and no other weather-model
 concept, and the application's users get its keys validated on the compute nodes

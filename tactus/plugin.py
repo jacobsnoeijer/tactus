@@ -6,6 +6,7 @@ from typing import List
 import yaml
 
 import tactus
+from tactus.application import TACTUS, application
 from tactus.os_utils import resolve_path_relative_to_package
 
 from .logs import logger
@@ -33,10 +34,21 @@ class TactusPluginRegistry:
         self.load_plugins()
 
     def tactus_plugin(self):
-        """Base tactus plugin."""
-        path = Path(tactus.__path__[0]).parent
-        plugin = TactusPlugin("tactus", path)
-        self.register_plugin(plugin)
+        """Register the packages this process is made of: tactus, and its application.
+
+        Both are found where they are installed rather than from a path in a config, which
+        is the only way it can be: `[general.plugin_registry.plugins]` spells a path
+        relative to the directory it is read in, and a task on a compute node reads it
+        in the job's output directory. So an application's config can name its own tasks
+        without saying where it is installed -- a fact the application knows and a
+        config on a cluster usually gets wrong.
+        """
+        self.register_plugin(TactusPlugin(TACTUS, Path(tactus.__path__[0]).parent))
+        app = application()
+        if app.PACKAGE_NAME.replace("-", "_") != TACTUS:
+            self.register_plugin(
+                TactusPlugin(app.PACKAGE_DIRECTORY.name, app.PACKAGE_DIRECTORY.parent)
+            )
 
     def load_plugin(self, plugin: "TactusPlugin"):
         """Load plugin.
@@ -49,13 +61,16 @@ class TactusPluginRegistry:
         self.config["plugins"].update({plugin.name: str(plugin.path)})
 
     def load_plugins(self):
-        """Load all registered plugins."""
-        plugins = self.config["plugins"]
-        for name, path in plugins.items():
-            path_ = resolve_path_relative_to_package(Path(path))
-            if name != "tactus":
-                plugin = TactusPlugin(name, path_)
-                self.load_plugin(plugin)
+        """Load the plugins a config names, on top of the packages of this run.
+
+        A name already registered by `tactus_plugin` is left as it is: whoever installed
+        that package knows where it is, and a config naming it again would put two
+        directories on the task search path.
+        """
+        for name, path in self.config["plugins"].items():
+            if not any(plugin.name == name.lower() for plugin in self.plugins):
+                path_ = resolve_path_relative_to_package(Path(path))
+                self.load_plugin(TactusPlugin(name, path_))
 
     def plugin_exists(self, plugin: "TactusPlugin"):
         """Check if plugin exists.
