@@ -34,25 +34,34 @@ from .formatters import duration_format_validator, duration_slice_format_validat
 from .general_utils import recursive_unfreeze
 from .logs import logger
 from .os_utils import resolve_path_relative_to_package
+from .package_paths import PackagePaths
 from .toolbox import Platform
+
+#: Tactus's own files, in the layout every package built on tactus uses. They are
+#: resolved here, when the config machinery is loaded, and not in `package_paths`:
+#: `TACTUS_CONFIG_PATH` is read at that moment, and an application that has something
+#: to say about it gets to say it before this happens.
+TACTUS_PATHS = PackagePaths.of("tactus", GeneralConstants.PACKAGE_DIRECTORY)
 
 
 class ConfigParserDefaults(QuasiConstant):
-    """Defaults related to the parsing of config files."""
+    """Defaults related to the parsing of config files.
 
-    DATA_DIRECTORY = GeneralConstants.PACKAGE_DIRECTORY / "data"
-    CONFIG_DIRECTORY = DATA_DIRECTORY / "config_files"
-    PACKAGE_INCLUDE_DIR = CONFIG_DIRECTORY / "include"
+    These are tactus's own files, found by the layout every package built on tactus
+    uses: see `tactus.package_paths.PackagePaths`.
+    """
 
-    PACKAGE_CONFIG_PATH = (CONFIG_DIRECTORY / "config.toml").resolve(strict=True)
+    DATA_DIRECTORY = TACTUS_PATHS.DATA_DIRECTORY
+    CONFIG_DIRECTORY = TACTUS_PATHS.CONFIG_DIRECTORY
+    PACKAGE_INCLUDE_DIR = TACTUS_PATHS.PACKAGE_INCLUDE_DIR
+
+    # Tactus's own config is part of the installation, so a missing one is a broken
+    # install rather than a package that ships no default: say so here.
+    PACKAGE_CONFIG_PATH = TACTUS_PATHS.PACKAGE_CONFIG_PATH.resolve(strict=True)
     # Define the default path to the config file
-    try:
-        CONFIG_PATH = Path(os.getenv("TACTUS_CONFIG_PATH", "config.toml"))
-        CONFIG_PATH = CONFIG_PATH.resolve(strict=True)
-    except FileNotFoundError:
-        CONFIG_PATH = PACKAGE_CONFIG_PATH
+    CONFIG_PATH = TACTUS_PATHS.CONFIG_PATH
 
-    SCHEMAS_DIRECTORY = CONFIG_DIRECTORY / "config_file_schemas"
+    SCHEMAS_DIRECTORY = TACTUS_PATHS.SCHEMAS_DIRECTORY
     MAIN_CONFIG_JSON_SCHEMA_PATH = SCHEMAS_DIRECTORY / "main_config_schema.json"
     MAIN_CONFIG_JSON_SCHEMA = json.loads(MAIN_CONFIG_JSON_SCHEMA_PATH.read_text())
 
@@ -103,6 +112,46 @@ def use_schema_file(schema_file: str | Path, where: str = "--schema-file") -> st
         search_paths.remove(directory)
     search_paths.insert(0, directory)
     return directory
+
+
+def use_package(
+    package: "str | PackagePaths", package_directory: Optional[Path] = None
+) -> PackagePaths:
+    """Make an installed package's own files part of this process, and return their paths.
+
+    Two things a package built on tactus can bring, and both are searched before
+    tactus's own copies of them: its data (namelists, lookup tables, host files), and
+    the schema files that describe its part of the config space. The second is what
+    decides how a config is validated, in this process and -- because tactus forwards
+    the schema path it resolved -- in every job it submits.
+
+    An application or plug-in calls this once, in its package, at import. Every way
+    into a run goes through the package of the code it runs: the command line
+    directly, a task through the plug-in that holds it, a job through the container it
+    was written from.
+
+    Args:
+        package: The package, by name or as the `PackagePaths` of it -- the second
+            being for a caller that needed to know where its files are before it
+            asked tactus to look there.
+        package_directory (Path, optional): Where the package is, if it is named and
+            the caller knows.
+
+    Returns:
+        PackagePaths: The paths of `package`, including the ones it does not have.
+    """
+    paths = (
+        package
+        if isinstance(package, PackagePaths)
+        else PackagePaths.of(package, package_directory)
+    )
+    data_directory = str(paths.DATA_DIRECTORY)
+    searched = {str(path) for path in ConfigPaths.CONFIG_DATA_SEARCHPATHS}
+    if paths.DATA_DIRECTORY.is_dir() and data_directory not in searched:
+        ConfigPaths.CONFIG_DATA_SEARCHPATHS.insert(0, data_directory)
+    if paths.SCHEMAS_DIRECTORY.is_dir():
+        use_schema_file(paths.SCHEMAS_DIRECTORY)
+    return paths
 
 
 def job_schema_searchpath() -> str:

@@ -74,6 +74,21 @@ schema of its own, in its own package directory:
 myapp/data/config_files/config_file_schemas/main_config_schema.json
 ```
 
+Tactus finds that directory once the application registers its package, which is
+one line in `myapp/__init__.py`:
+
+```python
+from tactus.config_parser import use_package
+
+MYAPP = use_package("myapp")
+```
+
+That call puts the application's data and its schema files in front of tactus's own
+copies, and returns where everything is - `MYAPP.SCHEMAS_DIRECTORY`,
+`MYAPP.CONFIG_PATH` and the rest, derived from the layout shown above rather than
+spelled out again. A run of an application that is not imported, and anyone trying a
+directory out, says the same thing with `--schema-file` or `TACTUS_SCHEMA_FILE`.
+
 A config validated with it needs no dates, no domain and no other weather-model
 concept, and the application's users get its keys validated on the compute nodes
 as well, because the schema search path is forwarded to jobs. Sections of tactus
