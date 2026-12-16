@@ -20,6 +20,7 @@ from .commands_functions import (
     show_host,
     show_namelist,
     show_paths,
+    show_schemas,
     start_suite,
 )
 from .config_parser import ConfigParserDefaults
@@ -386,6 +387,14 @@ def get_args_parser(program_name=GeneralConstants.PACKAGE_NAME):
         "section", help="The config section (optional)", default="", nargs="?"
     )
     parser_show_config_schema.set_defaults(run_command=show_config_schema)
+
+    # show schemas
+    parser_show_schemas = show_command_subparsers.add_parser(
+        "schemas",
+        help="Print the schema files configs are validated against and exit",
+        parents=[common_parser],
+    )
+    parser_show_schemas.set_defaults(run_command=show_schemas)
 
     # show host
     parser_show_host = show_command_subparsers.add_parser(

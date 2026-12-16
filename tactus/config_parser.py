@@ -815,6 +815,24 @@ def _redefinition_error(
     )
 
 
+def _fragment_refs(entries: List) -> List[Path]:
+    """Return the fragment files an already composed section entry refers to.
+
+    Composing happens once per schema document, but a copied config is validated
+    again with the schema the first pass produced, so the second pass has to
+    recognise its own work.
+    """
+    refs = []
+    for entry in entries:
+        ref = entry.get("$ref") if isinstance(entry, dict) else None
+        if not isinstance(ref, str) or not ref.startswith("file:"):
+            continue
+        path = Path(ref[len("file:") :])
+        if _FRAGMENT_SCHEMA_RE.match(path.name):
+            refs.append(path)
+    return refs
+
+
 def _check_additive(
     section_name: str,
     fragment_path: Path,
@@ -895,36 +913,30 @@ def _merge_fragments(
         return base_entry
 
     if base_path is None:
-        # The base is part of a root schema rather than a file of its own, so it
-        # has to be composed rather than merged: merging into the node would make
-        # the second pass over the same schema - a config copy is parsed again -
-        # look like the fragment redefining its own keys.
-        if isinstance(base_entry, dict) and "$ref" not in base_entry:
-            base_node = base_entry
-        else:
-            base_node = (
-                _document_at_pointer(json_schema, base_entry.get("$ref"))
-                or base_entry.get("allOf", [{}])[0]
-            )
-        applied = [
-            entry.get("$ref")
-            for entry in (base_entry.get("allOf") or [])
-            if isinstance(entry, dict)
-        ]
-        pending = [
-            fragment
-            for fragment in fragments
-            if f"file:{fragment}" not in applied
-        ]
+        # The base is a section a root schema describes itself, so there is no
+        # file to merge into: compose around it instead. Merging into the node
+        # would make the second pass over a schema - a copied config is validated
+        # again - read as the fragment redefining its own keys.
+        composed = base_entry.get("allOf") or [base_entry]
+        original = composed[0]
+        ref = original.get("$ref")
+        base_node = (
+            _document_at_pointer(json_schema, ref) if isinstance(ref, str) else original
+        )
+        base_node = base_node or original
+        applied = _fragment_refs(composed[1:])
+        pending = [fragment for fragment in fragments if fragment not in applied]
         if not pending:
             return base_entry
-        merged: dict = {"allOf": [base_entry]}
-        if base_node.get("type"):
-            # Keep the type of the section the root describes: whether a section
-            # that a config leaves out appears as an empty one is decided by the
-            # root schema, and adding a fragment must not change that.
+        merged: dict = {**base_entry, "allOf": list(composed)}
+        if len(composed) == 1 and base_node.get("type"):
+            # Keep the type of the section as the root describes it: whether a
+            # section a config leaves out appears as an empty one is decided by
+            # the root schema, and adding a fragment must not change that.
             merged["type"] = base_node["type"]
         known = set(base_node.get("properties", {}))
+        for fragment_path in applied:
+            known |= set(_read_schema_file(fragment_path).get("properties", {}))
         for fragment_path in pending:
             _check_additive(section_name, fragment_path, base_path, known)
             known |= set(_read_schema_file(fragment_path).get("properties", {}))
@@ -1060,6 +1072,40 @@ def _get_all_json_schemas(json_schema, schemas_paths):
         )
 
     return json_schema
+
+
+def schema_provenance(schemas_paths: Optional[List] = None) -> dict:
+    """Return the schema files that describe each config section.
+
+    Answers "where did this key come from?", which is not obvious from a config:
+    sections are resolved from a search path, and a fragment adds keys to a
+    section another directory owns. The root schema is not part of the result; see
+    `main_config_schema_path` for that.
+
+    Args:
+        schemas_paths: Schema directories, most preferred first. Defaults to
+            ``ConfigPaths.SCHEMAS_SEARCHPATHS``.
+
+    Returns:
+        dict: Section name to a list of schema files: the one that owns the
+            section - its own file, or the root schema, for the sections a root
+            describes in its own `definitions` - followed by the fragments that
+            add keys to it.
+    """
+    if schemas_paths is None:
+        schemas_paths = ConfigPaths.SCHEMAS_SEARCHPATHS
+    root_path = main_config_schema_path(schemas_paths)
+    root = _read_schema_file(root_path)
+    # A root schema's own sections come first; a file in the search path describing
+    # the same section wins, which is how tactus has always composed its schema.
+    provenance = {section: [root_path] for section in root.get("properties", {})}
+    for section_name in _section_names_in_path(schemas_paths):
+        provenance[section_name] = [
+            _base_schema_file(section_name, schemas_paths) or root_path
+        ]
+    for section_name, files in provenance.items():
+        files.extend(_fragment_files(section_name, schemas_paths))
+    return provenance
 
 
 def _expand_config_include_section(

@@ -29,6 +29,10 @@ Miscellaneous Documentation
    :parser: myst_parser.sphinx_
 
 .. include::
+    markdown_docs/schema_files.md
+   :parser: myst_parser.sphinx_
+
+.. include::
     markdown_docs/eps_config.md
    :parser: myst_parser.sphinx_
 

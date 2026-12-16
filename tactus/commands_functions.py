@@ -22,6 +22,8 @@ from .config_parser import (
     ConfigPaths,
     ParsedConfig,
     get_main_json_schema,
+    main_config_schema_path,
+    schema_provenance,
 )
 from .derived_variables import check_fullpos_namelist, derived_variables, set_times
 from .eps.eps_setup import EPSConfig, get_member_config
@@ -425,6 +427,35 @@ def show_config_schema(args, config):
     """
     logger.info("Printing JSON schema used in the validation of the configs...")
     sys.stdout.write(str(config.json_schema) + "\n")
+
+
+def show_schemas(args, config):
+    """Implement the `show schemas` command.
+
+    Prints the schema a config is validated against: which root schema is in
+    effect, which directories it looks in and in what order, and which file
+    describes each section. Sections can come from tactus, from an application on
+    top of it, or from an operator's directory, and the first of those to provide
+    a section wins, so this is the question to ask first when a key is accepted or
+    rejected somewhere other than expected.
+
+    Args:
+        args (argparse.Namespace): Parsed command line arguments.
+        config (ParsedConfig): Parsed config file contents.
+
+    """
+    sys.stdout.write(f"Root schema: {main_config_schema_path()}\n")
+    sys.stdout.write("Schema search path, most preferred first:\n")
+    for schemas_path in ConfigPaths.SCHEMAS_SEARCHPATHS:
+        sys.stdout.write(f"    {schemas_path}\n")
+    sys.stdout.write("Sections, and the schema files that describe them:\n")
+    provenance = schema_provenance()
+    width = max(len(section) for section in provenance) if provenance else 0
+    for section in sorted(provenance):
+        names = [Path(file).name for file in provenance[section]]
+        sys.stdout.write(f"    {section:<{width}}  {names[0]}\n")
+        for fragment in names[1:]:
+            sys.stdout.write(f"    {'':<{width}}  + {fragment}\n")
 
 
 def show_host(args, config):

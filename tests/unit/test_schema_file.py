@@ -16,6 +16,7 @@ import pytest
 
 import tactus
 from tactus.argparse_wrapper import get_args_parser
+from tactus.commands_functions import show_schemas
 from tactus.config_parser import (
     ConfigParserDefaults,
     ConfigPaths,
@@ -24,6 +25,7 @@ from tactus.config_parser import (
     job_schema_searchpath,
     main_config_schema_path,
     schema_directory,
+    schema_provenance,
     use_schema_file,
 )
 
@@ -220,3 +222,56 @@ class TestSchemaPathForJobs:
         from tactus.submission import ECFLOW_JOB_VARIABLES
 
         assert "TACTUS_SCHEMAS_DIR" in ECFLOW_JOB_VARIABLES
+
+
+def _fragment(directory, section: str, name: str, keys: dict) -> Path:
+    """Write a schema file that adds `keys` to `section`, and return its path."""
+    path = Path(directory) / f"{section}+{name}_section_schema.json"
+    path.write_text(json.dumps({"properties": keys}))
+    return path
+
+
+class TestShowingTheSchema:
+    """`tactus show schemas` answers where the validation of a key came from.
+
+    The answer is not obvious from a config: sections are resolved from a search
+    path, a fragment adds keys to a section another directory owns, and some
+    sections have no file of their own at all.
+    """
+
+    def test_the_owner_of_a_section_is_reported_with_its_fragments(self, tmp_path):
+        """A file of tactus's own, plus a fragment of the chosen directory."""
+        _fragment(tmp_path, "domain", "app", {"extra": {"type": "integer"}})
+        use_schema_file(tmp_path)
+        names = [Path(f).name for f in schema_provenance()["domain"]]
+        assert names == ["domain_section_schema.json", "domain+app_section_schema.json"]
+
+    def test_a_section_the_root_describes_itself_is_owned_by_the_root(self, tmp_path):
+        """`general` and `suite_control` have no file of their own.
+
+        They live in the root schema's `definitions`, which is why a fragment of
+        them needs the root document to be composed as well - and why the answer to
+        "where is `[general] times` validated?" is the root schema itself.
+        """
+        _fragment(tmp_path, "general", "app", {"extra": {"type": "integer"}})
+        use_schema_file(tmp_path)
+        assert [Path(f).name for f in schema_provenance()["include"]] == [
+            "main_config_schema.json"
+        ]
+        assert [Path(f).name for f in schema_provenance()["general"]] == [
+            "main_config_schema.json",
+            "general+app_section_schema.json",
+        ]
+
+    def test_the_command_prints_the_path_the_root_and_the_sections(
+        self, tmp_path, capsys
+    ):
+        """Enough to tell which schema a config was validated against."""
+        _fragment(tmp_path, "domain", "app", {"extra": {"type": "integer"}})
+        use_schema_file(tmp_path)
+        show_schemas(None, None)
+        out = capsys.readouterr().out
+        assert f"Root schema: {ConfigParserDefaults.SCHEMAS_DIRECTORY}" in out
+        assert f"    {tmp_path}" in out
+        assert "domain+app_section_schema.json" in out
+        assert "domain_section_schema.json" in out
