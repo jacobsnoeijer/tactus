@@ -6,6 +6,7 @@ import copy
 import glob
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -56,6 +57,66 @@ class ConfigParserDefaults(QuasiConstant):
     MAIN_CONFIG_JSON_SCHEMA = json.loads(MAIN_CONFIG_JSON_SCHEMA_PATH.read_text())
 
 
+def schema_directory(schema_file: str | Path, where: str = "--schema-file") -> str:
+    """Return the schema directory `schema_file` stands for.
+
+    A schema file is chosen by pointing at it, the way a config file is chosen,
+    and it may also be pointed at a directory of schema files: either way, the
+    directory is what the search path works with, because a schema is a set of
+    files - the root plus its sections and fragments.
+
+    Args:
+        schema_file: Path to a schema file, or to a directory of schema files.
+        where: How the path was supplied, used in the error message.
+
+    Returns:
+        str: The absolute directory holding the schema files.
+
+    Raises:
+        RuntimeError: If the path is relative, or does not exist.
+    """
+    path = Path(schema_file)
+    if not path.is_absolute():
+        raise RuntimeError(f"{where} is not an absolute path: {path}")
+    directory = path if path.is_dir() else path.parent
+    if not directory.is_dir():
+        raise RuntimeError(f"{where} does not exist: {path}")
+    return str(directory)
+
+
+def use_schema_file(schema_file: str | Path, where: str = "--schema-file") -> str:
+    """Put the schema files of `schema_file` at the front of the schema search path.
+
+    The chosen schema wins wherever it provides something, and tactus keeps
+    supplying the rest of the config space from its own schema directory.
+
+    Args:
+        schema_file: Path to a schema file, or to a directory of schema files.
+        where: How the path was supplied, used in the error message.
+
+    Returns:
+        str: The directory added to the search path.
+    """
+    directory = schema_directory(schema_file, where=where)
+    search_paths = ConfigPaths.SCHEMAS_SEARCHPATHS
+    if directory in search_paths:
+        search_paths.remove(directory)
+    search_paths.insert(0, directory)
+    return directory
+
+
+def job_schema_searchpath() -> str:
+    """Return the schema search path in the form `TACTUS_SCHEMAS_DIR` takes.
+
+    A submitted job validates the config it is handed, and it can only do that
+    against the right schema: the directories chosen on the submitting side -
+    including an application's own - are not necessarily what a fresh
+    interpreter on a compute node would find. Forwarding the resolved path is what
+    makes a config validate the same way in the job as it did at submission.
+    """
+    return ":".join(str(path) for path in ConfigPaths.SCHEMAS_SEARCHPATHS)
+
+
 class ConfigPaths:
     """Support multiple path search."""
 
@@ -70,6 +131,9 @@ class ConfigPaths:
         raise RuntimeError(f"TACTUS_CONFIG_DATA_DIR is not absolute: {erroneous_paths}")
     CONFIG_DATA_SEARCHPATHS.append(ConfigParserDefaults.DATA_DIRECTORY)
 
+    #: The chosen schema file, as an envvar: see `use_schema_file`.
+    SCHEMA_FILE_ENVVAR = "TACTUS_SCHEMA_FILE"
+
     _env_schemas_paths = os.getenv("TACTUS_SCHEMAS_DIR")
     SCHEMAS_SEARCHPATHS = (
         _env_schemas_paths.split(":") if _env_schemas_paths is not None else []
@@ -82,6 +146,13 @@ class ConfigPaths:
             f"TACTUS_SCHEMAS_DIR is not absolute: {erroneous_schema_paths}"
         )
     SCHEMAS_SEARCHPATHS.append(ConfigParserDefaults.SCHEMAS_DIRECTORY)
+
+    _env_schema_file = os.getenv(SCHEMA_FILE_ENVVAR)
+    if _env_schema_file is not None:
+        for entry in reversed(_env_schema_file.split(":")):
+            SCHEMAS_SEARCHPATHS.insert(
+                0, schema_directory(entry, where=SCHEMA_FILE_ENVVAR)
+            )
 
     @staticmethod
     def print(config_file=None, host=None):
@@ -574,12 +645,396 @@ def _get_config_include_definitions(raw_config):
     return config_includes
 
 
+#: The schema file that describes the root of a config, by name. It is excluded
+#: from the section search below: it *is* the schema that the sections are added
+#: to (see `ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA_PATH`).
+MAIN_SCHEMA_FILENAME = "main_config_schema.json"
+
+#: Files that describe something other than a config section.
+NON_SECTION_SCHEMA_FILES = (MAIN_SCHEMA_FILENAME, "default_config_schema.json")
+
+#: `<section>_section_schema.json`: the schema that owns a config section.
+_SECTION_SCHEMA_RE = re.compile(r"^(?P<section>.+)_section_schema\.json$")
+
+#: `<section>+<name>_section_schema.json`: a schema that *adds keys* to the
+#: section another directory owns, without taking ownership of it.
+_FRAGMENT_SCHEMA_RE = re.compile(
+    r"^(?P<section>[^+]+)\+(?P<name>.+)_section_schema\.json$"
+)
+
+
+def _read_schema_file(path: Path) -> dict:
+    """Return the contents of schema file `path`, read on every call.
+
+    Schema files are deliberately not cached: an application under development
+    edits them in place, and a test that rewrites a file must see the new content.
+    """
+    return json.loads(Path(path).read_text())
+
+
+def main_config_schema_path(schemas_paths: Optional[List] = None) -> Path:
+    """Return the schema file that describes the root of a config.
+
+    Sections are resolved from a search path of schema directories (see
+    `_get_all_json_schemas`), and so is the root: the first directory that
+    provides `main_config_schema.json` wins, the packaged one being the last
+    directory of that path. This is how an application takes ownership of the
+    config space it is validated against: keys that tactus requires of its own
+    users, like `[general] times`, are not required of an application whose root
+    schema does not mention them.
+
+    Args:
+        schemas_paths: Schema directories to search, most preferred first.
+            Defaults to ``ConfigPaths.SCHEMAS_SEARCHPATHS``.
+
+    Returns:
+        pathlib.Path: The root schema file in effect.
+    """
+    if schemas_paths is None:
+        schemas_paths = ConfigPaths.SCHEMAS_SEARCHPATHS
+    for schemas_path in schemas_paths:
+        candidate = Path(schemas_path) / MAIN_SCHEMA_FILENAME
+        if candidate.is_file():
+            return candidate
+    return ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA_PATH
+
+
+def get_main_json_schema(schemas_paths: Optional[List] = None) -> dict:
+    """Return the root validation schema in effect, as a fresh dict.
+
+    Use this instead of `ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA` where the
+    schema should follow the application that is installed: the constant is the
+    packaged schema of tactus itself, which stays the fallback.
+
+    Raises:
+        ConflictingValidationSchemasError: If the search path has a fragment of a
+            section no schema describes, see `check_schema_fragments`.
+    """
+    if schemas_paths is None:
+        schemas_paths = ConfigPaths.SCHEMAS_SEARCHPATHS
+    json_schema = _read_schema_file(main_config_schema_path(schemas_paths))
+    check_schema_fragments(json_schema, schemas_paths)
+    return json_schema
+
+
+def check_schema_fragments(json_schema: dict, schemas_paths: List) -> None:
+    """Raise if the search path holds a fragment of a section nothing describes.
+
+    A fragment is named after the section it adds keys to, so a typo in that name
+    would drop the fragment silently, which reads much later as "this option does
+    not exist". Judging that needs the root schema and the whole path at the same
+    time, and the only place that has both is where tactus resolves the root for
+    itself. A document handed in by a caller is not that: `tactus test`, a
+    modifications file, a validation of one section, and the intermediate document
+    the `[include]` machinery works with all describe fewer sections than the config
+    space has, and none of them is a mistake in somebody's schema file.
+
+    Args:
+        json_schema: The root schema document.
+        schemas_paths: Ordered schema directories, most preferred first.
+
+    Raises:
+        ConflictingValidationSchemasError: If a fragment names an unknown section.
+    """
+    described = set(json_schema.get("properties", {}))
+    for schemas_path in schemas_paths:
+        for fragment in sorted(Path(schemas_path).glob("*+*_section_schema.json")):
+            match = _FRAGMENT_SCHEMA_RE.match(fragment.name)
+            if match is None:
+                continue
+            section_name = match["section"]
+            if section_name in described or _base_schema_file(
+                section_name, schemas_paths
+            ):
+                continue
+            raise _orphaned_fragment_error(section_name, fragment)
+
+
+def _base_schema_file(section_name: str, schemas_paths: List) -> Optional[Path]:
+    """Return the schema file that owns `section_name`, or None if none does.
+
+    The first directory of the search path that provides
+    `<section>_section_schema.json` owns the section.
+    """
+    for schemas_path in schemas_paths:
+        candidate = Path(schemas_path) / f"{section_name}_section_schema.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _section_names_in_path(schemas_paths: List) -> List[str]:
+    """Return every section named by a schema file in the path, most preferred first.
+
+    A file named `<section>_section_schema.json` describes a section, and a
+    fragment (`<section>+<name>_section_schema.json`) adds keys to one, so the
+    presence of the file is all the opt-in a section needs.
+    """
+    section_names: List[str] = []
+    for schemas_path in schemas_paths:
+        for filename in sorted(glob.glob(f"{schemas_path}/*.json")):
+            basename = os.path.basename(filename)
+            if basename in NON_SECTION_SCHEMA_FILES or _FRAGMENT_SCHEMA_RE.match(
+                basename
+            ):
+                continue
+            match = _SECTION_SCHEMA_RE.match(basename)
+            if match and match["section"] not in section_names:
+                section_names.append(match["section"])
+    return section_names
+
+
+def _orphaned_fragment_error(section_name: str, fragment_path: Path) -> Exception:
+    """Return the error for a fragment that adds keys to an unknown section."""
+    return ConflictingValidationSchemasError(
+        f"Schema fragment {fragment_path.name} adds keys to section "
+        f"[{section_name}], but nothing in the schema search path describes that "
+        f"section. Provide {section_name}_section_schema.json, or fix the name "
+        "of the fragment."
+    )
+
+
+def _fragment_files(section_name: str, schemas_paths: List) -> List[Path]:
+    """Return the fragment files that add keys to `section_name`, preferred first."""
+    fragments: List[Path] = []
+    for schemas_path in schemas_paths:
+        pattern = f"{section_name}+*_section_schema.json"
+        fragments.extend(sorted(Path(schemas_path).glob(pattern)))
+    return fragments
+
+
+def _redefinition_error(
+    section_name: str, fragment_path: Path, clash: List[str], defined_by: str
+) -> Exception:
+    """Return the error for a fragment that adds a key somebody already defines."""
+    return ConflictingValidationSchemasError(
+        f"Schema fragment {fragment_path.name} redefines {clash} of config section "
+        f"[{section_name}], which {defined_by} already defines. Add a key of your "
+        f"own, or provide your own {section_name}_section_schema.json instead of a "
+        "fragment."
+    )
+
+
+def _check_additive(
+    section_name: str,
+    fragment_path: Path,
+    base_path: Optional[Path],
+    known: set,
+) -> None:
+    """Check that a fragment only adds keys, and raise if it does not.
+
+    Raises:
+        ConflictingValidationSchemasError: If the fragment redefines a property
+            that the base, or an earlier fragment, already defines.
+    """
+    added = _read_schema_file(fragment_path).get("properties", {})
+    clash = sorted(set(added) & known)
+    if clash:
+        raise _redefinition_error(
+            section_name,
+            fragment_path,
+            clash,
+            base_path.name if base_path else "the root schema",
+        )
+
+
+def _document_at_pointer(document: dict, pointer: str) -> Optional[dict]:
+    """Return the node a local JSON pointer (`#/definitions/general`) selects.
+
+    Returns None when the pointer does not resolve: a root schema is free to
+    point anywhere, and a fragment of something that is not there is reported by
+    the caller as a conflict rather than by raising here.
+    """
+    if not pointer.startswith("#"):
+        return None
+    node = document
+    for raw_segment in pointer.lstrip("#").split("/")[1:]:
+        segment = raw_segment.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or segment not in node:
+            return None
+        node = node[segment]
+    return node if isinstance(node, dict) else None
+
+
+def _merge_fragments(
+    json_schema: dict,
+    section_name: str,
+    base_entry: dict,
+    base_path: Optional[Path],
+    fragments: List[Path],
+) -> dict:
+    """Return the schema entry of `section_name` with its fragments merged in.
+
+    Two shapes, depending on where the base comes from:
+
+    - A base that is a file of its own is composed as `allOf` over that file and
+      its fragment files, so the schema keeps pointing at the files that produced
+      it. The composed entry deliberately carries no `type`: a section no config
+      declares stays absent rather than appearing as an empty section (see the
+      defaulting in `ParsedConfig.data`).
+    - A base that a root schema describes in its own `definitions` is merged into
+      in place, as there is no file to refer to.
+
+    Either way the merge is additive: nothing is overwritten, which is what makes
+    an application's schema files safe to layer on top of tactus's own - a key
+    that already exists is an error rather than a silent shadow.
+
+    Args:
+        json_schema: The schema document the section belongs to.
+        section_name: Name of the config section being described.
+        base_entry: Schema entry of the section as resolved without fragments (a
+            `$ref` to its base file, or the section as a root schema describes it).
+        base_path: The base schema file of the section, if a file provides it.
+        fragments: Fragment files, most preferred first.
+
+    Raises:
+        ConflictingValidationSchemasError: If a fragment adds a property that the
+            base, or another fragment, already defines.
+    """
+    if not fragments:
+        return base_entry
+
+    if base_path is None:
+        # The base is part of a root schema rather than a file of its own, so it
+        # has to be composed rather than merged: merging into the node would make
+        # the second pass over the same schema - a config copy is parsed again -
+        # look like the fragment redefining its own keys.
+        if isinstance(base_entry, dict) and "$ref" not in base_entry:
+            base_node = base_entry
+        else:
+            base_node = (
+                _document_at_pointer(json_schema, base_entry.get("$ref"))
+                or base_entry.get("allOf", [{}])[0]
+            )
+        applied = [
+            entry.get("$ref")
+            for entry in (base_entry.get("allOf") or [])
+            if isinstance(entry, dict)
+        ]
+        pending = [
+            fragment
+            for fragment in fragments
+            if f"file:{fragment}" not in applied
+        ]
+        if not pending:
+            return base_entry
+        merged: dict = {"allOf": [base_entry]}
+        if base_node.get("type"):
+            # Keep the type of the section the root describes: whether a section
+            # that a config leaves out appears as an empty one is decided by the
+            # root schema, and adding a fragment must not change that.
+            merged["type"] = base_node["type"]
+        known = set(base_node.get("properties", {}))
+        for fragment_path in pending:
+            _check_additive(section_name, fragment_path, base_path, known)
+            known |= set(_read_schema_file(fragment_path).get("properties", {}))
+            merged["allOf"].append({"$ref": f"file:{fragment_path}"})
+        json_schema["properties"][section_name] = merged
+        return merged
+
+    base_schema = _read_schema_file(base_path)
+    known = set(base_schema.get("properties", {}))
+    merged: dict = {"allOf": [base_entry]}
+    description = base_schema.get("description")
+    if description:
+        merged["description"] = description
+    for fragment_path in fragments:
+        _check_additive(section_name, fragment_path, base_path, known)
+        known |= set(_read_schema_file(fragment_path).get("properties", {}))
+        merged["allOf"].append({"$ref": f"file:{fragment_path}"})
+    return merged
+
+
+def _resolve_section_schema(
+    section_name: str,
+    schemas_paths: List,
+    json_schema: dict,
+    warn_missing: bool = False,
+) -> dict:
+    """Return the schema entry of one section, with fragments merged in.
+
+    The first directory in `schemas_paths` that provides
+    `<section>_section_schema.json` owns the section; fragment files
+    (`<section>+<name>_section_schema.json`) from any directory add keys to it.
+    A section that no directory describes falls back to the permissive default
+    schema of the last directory (which is tactus's own).
+
+    Args:
+        section_name: Name of the config section.
+        schemas_paths: Ordered schema directories, most preferred first.
+        json_schema: The schema the section belongs to; its inlined description
+            of the section is used as the base when no file provides one.
+        warn_missing: Whether to log about a section that has no schema file.
+
+    Returns:
+        dict: The (possibly composed) schema entry for the section.
+    """
+    base_path = _base_schema_file(section_name, schemas_paths)
+
+    inline = json_schema.get("properties", {}).get(section_name)
+    fragments = _fragment_files(section_name, schemas_paths)
+    if base_path is None and inline is None:
+        if warn_missing:
+            logger.warning(
+                'No validation schema for config section "{}". Using default.',
+                section_name,
+            )
+        # default_section_schema.json lives in the tactus schemas dir
+        # (assumed to be last in list)
+        base_path = Path(schemas_paths[-1]) / "default_section_schema.json"
+
+    base_entry = {"$ref": f"file:{base_path}"} if base_path else copy.deepcopy(inline)
+    return _merge_fragments(
+        json_schema, section_name, base_entry, base_path, fragments
+    )
+
+
+def _compose_root_sections(json_schema: dict, schemas_paths: List) -> dict:
+    """Apply the search path's fragments to the sections of a root schema.
+
+    A root schema describes some sections itself, in its own `definitions`
+    (`general` and `suite_control` in tactus's schema): those have no file to add
+    keys to, so a fragment of one is merged into the node the root holds. This is
+    what lets an application add a key to a section it does not own, and it has to
+    happen wherever the root is known: a config that uses `[include]` is composed
+    section by section, and the root itself never sees the search path.
+
+    Args:
+        json_schema: The root schema document.
+        schemas_paths: Ordered schema directories, most preferred first.
+
+    Returns:
+        dict: The root schema, with fragments applied.
+    """
+    described = set(json_schema.get("properties", {}))
+    for schemas_path in schemas_paths:
+        for fragment in sorted(Path(schemas_path).glob("*+*_section_schema.json")):
+            match = _FRAGMENT_SCHEMA_RE.match(fragment.name)
+            if match is None:
+                continue
+            section_name = match["section"]
+            if section_name not in described:
+                # A file owns this section: `_get_all_json_schemas` composes it
+                # together with its fragments.
+                continue
+            entry = json_schema["properties"][section_name]
+            json_schema["properties"][section_name] = _merge_fragments(
+                json_schema,
+                section_name,
+                entry,
+                _base_schema_file(section_name, schemas_paths),
+                _fragment_files(section_name, schemas_paths),
+            )
+    return json_schema
+
+
 def _get_all_json_schemas(json_schema, schemas_paths):
     """Load and add all json schema files from a list of schema directories.
 
     Directories are searched in order; the first directory that defines a schema for a
     given section name wins (higher-priority paths should be placed at the front of the
-    list).
+    list). A directory that only wants to add keys to a section another directory owns
+    ships a fragment, `<section>+<name>_section_schema.json`.
 
     Args:
         json_schema (dict): Input json schema
@@ -589,18 +1044,20 @@ def _get_all_json_schemas(json_schema, schemas_paths):
         json_schema (dict): Updated json dict
 
     """
-    exclude = ["main_config_schema.json", "default_config_schema.json"]
-    # Revert schema_paths list to make first path win, since it then occurs last
-    # in below iteration.
-    schemas_paths = schemas_paths[::-1]
+    schemas_paths = list(schemas_paths)
+    # A root schema of an application's own only has to name the sections it
+    # cares about: everything the search path provides is added here.
+    json_schema.setdefault("properties", {})
+    section_names = _section_names_in_path(schemas_paths)
 
-    for schemas_path in schemas_paths:
-        for filename in glob.glob(f"{schemas_path}/*.json"):
-            if os.path.basename(filename) in exclude:
-                continue
-            section_name = os.path.basename(filename).replace("_section_schema.json", "")
-            updated_schema = {"$ref": f"file:{filename}"}
-            json_schema["properties"].update({section_name: updated_schema})
+    for section_name in section_names:
+        json_schema["properties"].update(
+            {
+                section_name: _resolve_section_schema(
+                    section_name, schemas_paths, json_schema
+                )
+            }
+        )
 
     return json_schema
 
@@ -658,10 +1115,22 @@ def _expand_config_include_section(
 
     if "properties" not in json_schema:
         json_schema["properties"] = {}
+    if not _parent_sections:
+        # This is the root schema: fragments of the sections it describes itself
+        # are applied here, where the root and the search path are both in reach.
+        _compose_root_sections(json_schema, schemas_path)
     config_include_search_dir = Path(config_include_search_dir).resolve()
     config_include_sections = {}
     if len(config_include_defs) == 0:
-        json_schema = _get_all_json_schemas(json_schema, schemas_path)
+        if not _parent_sections:
+            # The root is where the config space is laid out. A nested document
+            # describes one section, and adding the other sections to it makes them
+            # apply to keys that merely share a name: an included `[platform]` with
+            # an `impact` key of its own would be judged by `impact_section_schema.json`.
+            # For a section that is a plain `$ref` that went unnoticed, because
+            # `jsonref` lets a `$ref` win over the keys beside it; composed sections
+            # (`allOf` of a base file and its fragments) have nothing to hide behind.
+            json_schema = _get_all_json_schemas(json_schema, schemas_path)
     else:
         for section_name, include_path_ in config_include_defs.items():
             if isinstance(include_path_, str):
@@ -691,24 +1160,16 @@ def _expand_config_include_section(
                 msg += "but rather in their own separate files."
                 raise ConflictingValidationSchemasError(msg)
 
-            schema_file = None
-            for spath in schemas_path:
-                candidate = Path(spath) / f"{section_name}_section_schema.json"
-                if candidate.is_file():
-                    schema_file = candidate
-                    break
-            if schema_file is None:
-                logger.warning(
-                    'No validation schema for config section "{}". Using default.',
-                    sections_traversed_str,
-                )
-                # default_section_schema.json lives in the tactus schemas dir
-                # (assumed to be last in list)
-                schema_file = Path(schemas_path[-1]) / "default_section_schema.json"
+            schema_entry = _resolve_section_schema(
+                section_name,
+                list(schemas_path),
+                json_schema,
+                warn_missing=bool(config_include_defs),
+            )
 
             updated_config, updated_schema = _expand_config_include_section(
                 raw_config=included_config_section,
-                json_schema={"$ref": f"file:{schema_file}"},
+                json_schema=schema_entry,
                 config_include_search_dir=config_include_search_dir,
                 schemas_path=schemas_path,
                 _parent_sections=_sections_traversed,

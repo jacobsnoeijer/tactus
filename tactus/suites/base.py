@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import List, Optional, Union
 
+from ..config_parser import job_schema_searchpath
 from ..datetime_utils import as_datetime
 from ..logs import LogDefaults, logger
 from ..submission import TaskSettings
@@ -163,6 +164,9 @@ class SuiteDefinition(object):
             "BASETIME": starttime,
             "VALIDTIME": starttime,
             "TACTUS_HOME": tactus_home,
+            # The job re-validates this config: it needs the schema it was
+            # submitted with, not whichever one its own environment finds.
+            "TACTUS_SCHEMAS_DIR": job_schema_searchpath(),
             "NPROC": "",
             "NPROC_IO": "",
             "NPROCX": "",

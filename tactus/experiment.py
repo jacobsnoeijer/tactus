@@ -13,9 +13,9 @@ import tomlkit
 
 from tactus.config_parser import (
     BasicConfig,
-    ConfigParserDefaults,
     ConfigPaths,
     ParsedConfig,
+    get_main_json_schema,
 )
 from tactus.datetime_utils import evaluate_date
 from tactus.derived_variables import set_times
@@ -395,7 +395,7 @@ def case_setup(
     # Validate the new config
     ParsedConfig(
         Platform(exp.config).resolve_macros(exp.config.dict()),
-        json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA,
+        json_schema=get_main_json_schema(),
     )
     # Record when the run started
     exp.config = exp.config.copy(

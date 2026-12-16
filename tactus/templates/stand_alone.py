@@ -2,7 +2,11 @@
 
 import os
 
-from tactus.config_parser import ConfigParserDefaults, GeneralConstants, ParsedConfig
+from tactus.config_parser import (
+    GeneralConstants,
+    ParsedConfig,
+    get_main_json_schema,
+)
 from tactus.derived_variables import derived_variables, set_times
 from tactus.eps.eps_setup import get_member_config
 from tactus.host_actions import TactusHost
@@ -25,7 +29,7 @@ def default_main(task: str, config_file: str, tactus_home: str):
     logger.info("Read config from {}", config_file)
     config = ParsedConfig.from_file(
         config_file,
-        json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA,
+        json_schema=get_main_json_schema(),
         host=tactus_host,
     )
     # Get eps member specific config if a member is specified

@@ -7,12 +7,43 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from tactus.config_parser import ParsedConfig
+from tactus.config_parser import ParsedConfig, job_schema_searchpath
 from tactus.derived_variables import derived_variables
 from tactus.logs import logger
 from tactus.os_utils import tactusmakedirs
 from tactus.tasks.discover_task import load_task_index
 from tactus.toolbox import FileManager, Platform
+
+#: The variables an ecflow job script is expected to export. Most of them are set
+#: by ecflow itself; `TACTUS_SCHEMAS_DIR` is set when the suite is defined, from
+#: the schema search path the submission used, so that a job validates its config
+#: against the schema that was in effect when it was created.
+ECFLOW_JOB_VARIABLES = (
+    "ECF_HOST",
+    "ECF_PORT",
+    "ECF_NAME",
+    "ECF_PASS",
+    "ECF_TRYNO",
+    "ECF_RID",
+    "ECF_TIMEOUT",
+    "YMD",
+    "BASETIME",
+    "VALIDTIME",
+    "LOGLEVEL",
+    "ARGS",
+    "FP_PRECISION",
+    "WRAPPER",
+    "NPROC",
+    "NPROC_IO",
+    "NPROCX",
+    "NPROCY",
+    "CONFIG",
+    "TACTUS_HOME",
+    "TACTUS_SCHEMAS_DIR",
+    "KEEP_WORKDIRS",
+    "MEMBER",
+    "TACTUS_TASK",
+)
 
 
 class ProcessorLayout:
@@ -327,32 +358,7 @@ class TaskSettings(object):
                 nproc_io = self.get_task_settings(task, "NPROC_IO")
                 file_handler.write(f'export NPROC_IO="{nproc_io}"\n')
             if scheduler is not None and scheduler == "ecflow":
-                ecf_vars = [
-                    "ECF_HOST",
-                    "ECF_PORT",
-                    "ECF_NAME",
-                    "ECF_PASS",
-                    "ECF_TRYNO",
-                    "ECF_RID",
-                    "ECF_TIMEOUT",
-                    "YMD",
-                    "BASETIME",
-                    "VALIDTIME",
-                    "LOGLEVEL",
-                    "ARGS",
-                    "FP_PRECISION",
-                    "WRAPPER",
-                    "NPROC",
-                    "NPROC_IO",
-                    "NPROCX",
-                    "NPROCY",
-                    "CONFIG",
-                    "TACTUS_HOME",
-                    "KEEP_WORKDIRS",
-                    "MEMBER",
-                    "TACTUS_TASK",
-                ]
-                for ecf_var in ecf_vars:
+                for ecf_var in ECFLOW_JOB_VARIABLES:
                     file_handler.write(f'export {ecf_var}="%{ecf_var}%"\n')
 
             # Environment settings from a file
@@ -413,6 +419,11 @@ class TaskSettings(object):
                 config_file = config.metadata["source_file_path"]
 
                 file_handler.write(f'export STAND_ALONE_TASK_CONFIG="{config_file!s}"\n')
+                # The job re-validates this config: hand it the schema path that
+                # was used at submission rather than let it guess.
+                file_handler.write(
+                    f'export TACTUS_SCHEMAS_DIR="{job_schema_searchpath()}"\n'
+                )
                 if member is not None:
                     file_handler.write(f"export STAND_ALONE_MEMBER={member}\n")
 

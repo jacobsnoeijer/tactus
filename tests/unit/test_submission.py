@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 import tomlkit
 
-from tactus.config_parser import ConfigParserDefaults, ParsedConfig
+from tactus.config_parser import (
+    ConfigParserDefaults,
+    ConfigPaths,
+    ParsedConfig,
+    job_schema_searchpath,
+    use_schema_file,
+)
 from tactus.derived_variables import derived_variables, set_times
 from tactus.submission import NoSchedulerSubmission, ProcessorLayout, TaskSettings
 
@@ -221,3 +227,40 @@ class TestSubmission:
         assert config["namelist.nproc"] == 2
         with pytest.raises(KeyError, match="'nprocy'"):
             config["namelist.nprocy"]
+
+    def test_a_standalone_job_gets_the_schema_path_of_the_submission(
+        self, default_config, tmp_directory, monkeypatch
+    ):
+        """The job parses its config again: it must not have to guess the schema."""
+        monkeypatch.setattr(ConfigPaths, "SCHEMAS_SEARCHPATHS", ["placeholder"])
+        use_schema_file(Path(tmp_directory))
+        chosen = job_schema_searchpath()
+
+        config = default_config.copy(
+            update={
+                "submission": {
+                    "default_submit_type": "pytest",
+                    "types": {"pytest": {"SCHOST": "localhost", "WRAPPER": ""}},
+                },
+                "troika": {
+                    "config_file": str(
+                        ConfigParserDefaults.CONFIG_DIRECTORY / "troika.yml"
+                    )
+                },
+            }
+        )
+        config = config.copy(
+            update={"platform": {"scratch": tmp_directory, "unix_group": ""}}
+        )
+        config = config.copy(update=set_times(config))
+        task_job = Path(tmp_directory, "SchemaPath.job")
+        sub = NoSchedulerSubmission(TaskSettings(config))
+        sub.submit(
+            "UnitTest",
+            config,
+            "tactus/templates/stand_alone.py",
+            task_job,
+            Path(tmp_directory, "SchemaPath.log"),
+            create_only=True,
+        )
+        assert f'export TACTUS_SCHEMAS_DIR="{chosen}"' in task_job.read_text()

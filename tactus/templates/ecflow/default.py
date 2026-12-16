@@ -7,7 +7,11 @@ try:
 except ModuleNotFoundError:
     ecf = None
 
-from tactus.config_parser import ConfigParserDefaults, GeneralConstants, ParsedConfig
+from tactus.config_parser import (
+    GeneralConstants,
+    ParsedConfig,
+    get_main_json_schema,
+)
 from tactus.derived_variables import derived_variables
 from tactus.eps.eps_setup import get_member_config
 from tactus.host_actions import TactusHost
@@ -71,7 +75,7 @@ def default_main(kwargs: dict):
     tactus_host = TactusHost().detect_tactus_host()
     config = ParsedConfig.from_file(
         config_file,
-        json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA,
+        json_schema=get_main_json_schema(),
         host=tactus_host,
     )
 

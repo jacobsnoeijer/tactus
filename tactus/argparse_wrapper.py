@@ -87,6 +87,20 @@ def get_common_parser(config_file_required=False):
         required=False,
         default=None,
     )
+    common_parser.add_argument(
+        "--schema-file",
+        metavar="SCHEMA_FILE_PATH",
+        default=None,
+        type=Path,
+        help=(
+            "Path to the schema file to validate the config against, or to a "
+            "directory of schema files. It leads the schema search path: it wins "
+            "wherever it provides a section, and the directories named by the "
+            "'TACTUS_SCHEMA_FILE' and 'TACTUS_SCHEMAS_DIR' envvars, then the "
+            "schema files packaged with tactus, supply the rest."
+        ),
+        required=False,
+    )
     return common_parser
 
 

@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Tests for choosing which schema files a config is validated against.
+
+Composition of a schema from the directories that are in the path is covered by
+`test_config_parser.py`; this file is about how the path itself is decided: the
+command line, the envvar, and what a submitted job is told.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import tactus
+from tactus.argparse_wrapper import get_args_parser
+from tactus.config_parser import (
+    ConfigParserDefaults,
+    ConfigPaths,
+    ParsedConfig,
+    get_main_json_schema,
+    job_schema_searchpath,
+    main_config_schema_path,
+    schema_directory,
+    use_schema_file,
+)
+
+DATE_FREE_ROOT = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Application config",
+    "type": "object",
+    "required": ["general"],
+    "properties": {
+        "general": {
+            "type": "object",
+            "properties": {"case": {"type": "string"}},
+            "required": ["case"],
+        }
+    },
+}
+
+
+@pytest.fixture
+def app_schemas(tmp_path):
+    """A directory holding a root schema of an application's own."""
+    (tmp_path / "main_config_schema.json").write_text(json.dumps(DATE_FREE_ROOT))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def restore_schemas_searchpaths():
+    """Keep the real search path, and put it back after each test."""
+    original = ConfigPaths.SCHEMAS_SEARCHPATHS[:]
+    ConfigPaths.SCHEMAS_SEARCHPATHS[:] = [str(ConfigParserDefaults.SCHEMAS_DIRECTORY)]
+    yield None
+    ConfigPaths.SCHEMAS_SEARCHPATHS[:] = original
+
+
+def _searchpath_of_fresh_interpreter(**environment):
+    """Return the schema search path a new interpreter settles on."""
+    script = (
+        "from tactus.config_parser import ConfigPaths;"
+        "print('\\n'.join(str(p) for p in ConfigPaths.SCHEMAS_SEARCHPATHS))"
+    )
+    output = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(tactus.__file__).parent.parent), **environment},
+    ).stdout
+    return output.splitlines()
+
+
+class TestChoosingTheSchemaFile:
+    """`--schema-file` and `TACTUS_SCHEMA_FILE` pick the schema, like `--config-file`.
+
+    The path given leads the schema search path: it wins wherever it provides a
+    section, and the schema files packaged with tactus supply the rest. That is
+    the whole contract, and it is what makes validation on a compute node a matter
+    of forwarding a path rather than knowing which application is installed.
+    """
+
+    def test_a_schema_file_stands_for_its_directory(self, app_schemas):
+        """Pointing at the root file is the same as pointing at the directory."""
+        assert schema_directory(app_schemas / "main_config_schema.json") == str(
+            app_schemas
+        )
+        assert schema_directory(app_schemas) == str(app_schemas)
+
+    def test_a_relative_or_missing_path_is_an_error(self):
+        """A typo must not read as 'tactus's own schema is fine'."""
+        with pytest.raises(RuntimeError, match="not an absolute path"):
+            schema_directory("main_config_schema.json")
+        with pytest.raises(RuntimeError, match="does not exist"):
+            schema_directory("/definitely/not/here/main_config_schema.json")
+
+    def test_the_chosen_directory_leads_the_search_path(self, app_schemas):
+        """It is in front of tactus's own schemas, and named once."""
+        assert use_schema_file(app_schemas) == str(app_schemas)
+        assert use_schema_file(app_schemas) == str(app_schemas)
+        assert ConfigPaths.SCHEMAS_SEARCHPATHS[:2] == [
+            str(app_schemas),
+            str(ConfigParserDefaults.SCHEMAS_DIRECTORY),
+        ]
+
+    def test_the_chosen_root_is_the_one_configs_are_validated_against(
+        self, app_schemas
+    ):
+        """The mechanism an application needs: a config without dates."""
+        use_schema_file(app_schemas)
+        config = ParsedConfig(
+            {"general": {"case": "adder"}}, json_schema=get_main_json_schema()
+        )
+        assert config["general.case"] == "adder"
+        assert main_config_schema_path() == app_schemas / "main_config_schema.json"
+
+    def test_the_same_config_is_refused_without_the_choice(self):
+        """The control for the test above: tactus's own root requires dates."""
+        with pytest.raises(Exception, match="times"):
+            ParsedConfig(
+                {"general": {"case": "adder"}},
+                json_schema=get_main_json_schema(),
+            )
+
+    def test_the_chosen_root_does_not_hide_the_rest_of_tactus(self, app_schemas):
+        """Keys of the sections tactus provides stay available to the config."""
+        use_schema_file(app_schemas)
+        config = ParsedConfig(
+            {"general": {"case": "x"}, "domain": {"number": 1}},
+            json_schema=get_main_json_schema(),
+        )
+        assert "domain" in config
+
+    def test_the_envvar_seeds_the_search_path(self, app_schemas):
+        """`TACTUS_SCHEMA_FILE` works in a job that only knows paths."""
+        search_paths = _searchpath_of_fresh_interpreter(
+            TACTUS_SCHEMA_FILE=str(app_schemas / "main_config_schema.json")
+        )
+        assert search_paths[0] == str(app_schemas)
+        assert str(ConfigParserDefaults.SCHEMAS_DIRECTORY) in search_paths
+
+    def test_the_envvar_may_name_several_schema_files(self, app_schemas, tmp_path):
+        """A colon-separated list, most preferred first, like TACTUS_SCHEMAS_DIR."""
+        other = tmp_path / "other"
+        other.mkdir()
+        search_paths = _searchpath_of_fresh_interpreter(
+            TACTUS_SCHEMA_FILE=f"{app_schemas}:{other}"
+        )
+        assert search_paths[:2] == [str(app_schemas), str(other)]
+
+    def test_a_relative_envvar_is_refused(self):
+        """The value is forwarded to jobs, so a relative path would be a trap."""
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            _searchpath_of_fresh_interpreter(TACTUS_SCHEMA_FILE="schemas")
+        assert "not an absolute path" in error.value.stderr
+
+    def test_the_command_line_option_exists(self, app_schemas):
+        """`--schema-file` is a common option, phrased like `--config-file`."""
+        args = get_args_parser().parse_args(
+            ["show", "paths", "--schema-file", str(app_schemas)]
+        )
+        assert args.schema_file == app_schemas
+
+
+class TestSchemaPathForJobs:
+    """A submitted job is told which schema files to validate its config against.
+
+    The job parses the config again, on a compute node, in an interpreter that only
+    knows its environment: without the path the submission used, it would fall back
+    to the schema files of whichever tactus it found, which is how an application's
+    extra sections start reading as "unknown option" far from where they were set.
+    """
+
+    def test_the_forwarded_path_is_the_one_in_effect(self):
+        """It is the whole search path, in order, as a colon-separated string."""
+        assert job_schema_searchpath() == ":".join(
+            str(path) for path in ConfigPaths.SCHEMAS_SEARCHPATHS
+        )
+
+    def test_a_job_sees_the_schema_the_submission_chose(self, app_schemas):
+        """Forwarding the resolved path reproduces it in a fresh interpreter."""
+        use_schema_file(app_schemas)
+        forwarded = job_schema_searchpath()
+        search_paths = _searchpath_of_fresh_interpreter(TACTUS_SCHEMAS_DIR=forwarded)
+        # a fresh interpreter also appends its own packaged directory, which is
+        # the fallback that keeps standalone tactus working without any of this
+        assert search_paths[: len(forwarded.split(":"))] == forwarded.split(":")
+
+    def test_a_forwarded_path_still_selects_the_applications_root(self, app_schemas):
+        """The root comes out of the path, so the choice survives the hop."""
+        use_schema_file(app_schemas)
+        script = (
+            "from tactus.config_parser import main_config_schema_path;"
+            "print(main_config_schema_path())"
+        )
+        output = subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(tactus.__file__).parent.parent),
+                "TACTUS_SCHEMAS_DIR": job_schema_searchpath(),
+            },
+        ).stdout
+        assert output.strip() == str(app_schemas / "main_config_schema.json")
+
+    def test_every_job_variable_an_ecflow_job_exports_is_defined_by_the_suite(
+        self,
+    ):
+        """`TACTUS_SCHEMAS_DIR` is exported by the job script: it needs a value.
+
+        An ecflow `%VAR%` with no matching variable is left in place, so a job that
+        exports the schema path must have it defined when the suite is created.
+        """
+        from tactus.submission import ECFLOW_JOB_VARIABLES
+
+        assert "TACTUS_SCHEMAS_DIR" in ECFLOW_JOB_VARIABLES

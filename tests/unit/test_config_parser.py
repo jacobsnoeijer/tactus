@@ -24,6 +24,8 @@ from tactus.config_parser import (
     ConflictingValidationSchemasError,
     JsonSchema,
     ParsedConfig,
+    get_main_json_schema,
+    main_config_schema_path,
 )
 from tactus.datetime_utils import DatetimeConstants, as_datetime
 from tactus.derived_variables import set_times
@@ -933,3 +935,564 @@ class TestSchemasSearchPaths:
             schemas_path=ConfigParserDefaults.SCHEMAS_DIRECTORY,
         )
         assert result_config is not None
+
+
+class TestMainConfigSchemaSearchPath:
+    """The root schema is resolved from the search path, like any section.
+
+    This is what lets an application own the config space it is validated
+    against: tactus requires `[general] times` of its users, and an application
+    that runs no forecasts cannot be asked for dates it does not have. Requiring
+    it is done by the root schema, so owning the root schema is the whole
+    mechanism - no new vocabulary in tactus.
+    """
+
+    @pytest.fixture(autouse=True)
+    def restore_schemas_searchpaths(self):
+        """Save and restore SCHEMAS_SEARCHPATHS around each test."""
+        original = ConfigPaths.SCHEMAS_SEARCHPATHS[:]
+        yield None
+        ConfigPaths.SCHEMAS_SEARCHPATHS[:] = original
+
+    @staticmethod
+    def _app_root(additional_keys=None):
+        """A minimal root: one section of its own, nothing that needs dates."""
+        root = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "Application config",
+            "type": "object",
+            "additionalProperties": True,
+            "required": ["general"],
+            "properties": {
+                "general": {
+                    "title": "General",
+                    "type": "object",
+                    "properties": {"case": {"type": "string"}},
+                    "required": ["case"],
+                },
+                "myinput": {
+                    "title": "My input",
+                    "type": "object",
+                    "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+                },
+            },
+        }
+        return {**root, **(additional_keys or {})}
+
+    @pytest.fixture
+    def app_schemas(self, tmp_test_data_dir):
+        """A schema directory providing a root and one section file of its own."""
+        directory = tmp_test_data_dir / "app_schemas"
+        directory.mkdir()
+        (directory / "main_config_schema.json").write_text(
+            json.dumps(self._app_root())
+        )
+        (directory / "myinput_section_schema.json").write_text(
+            json.dumps(
+                {
+                    "title": "My input",
+                    "type": "object",
+                    "properties": {"a": {"type": "integer"}},
+                }
+            )
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, directory)
+        return directory
+
+    def test_the_packaged_root_is_used_when_nobody_provides_one(self):
+        """Standalone tactus keeps validating against tactus's own root schema."""
+        assert main_config_schema_path() == (
+            ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA_PATH
+        )
+        assert get_main_json_schema() == recursive_unfreeze(
+            ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+
+    def test_a_root_in_a_preferred_directory_wins(self, app_schemas):
+        """First directory providing the root wins, as it does for a section."""
+        assert main_config_schema_path() == app_schemas / "main_config_schema.json"
+
+    def test_the_winning_root_decides_what_a_config_must_have(self, app_schemas):
+        """A date-free config validates once the application owns the root.
+
+        Under tactus's own root this same config is rejected: `[general] times`
+        is required there. That difference is the point of this mechanism.
+        """
+        assert app_schemas in ConfigPaths.SCHEMAS_SEARCHPATHS
+        raw_config = {"general": {"case": "adder"}, "myinput": {"a": 1, "b": 2}}
+        config = ParsedConfig(raw_config, json_schema=get_main_json_schema())
+        assert config["general.case"] == "adder"
+        assert config["myinput.a"] == 1
+
+    def test_a_missing_key_of_the_application_root_is_still_reported(
+        self, app_schemas
+    ):
+        """Owning the root does not mean giving up validation."""
+        assert app_schemas in ConfigPaths.SCHEMAS_SEARCHPATHS
+        with pytest.raises(ConfigFileValidationError, match="times|case"):
+            ParsedConfig(
+                {"general": {}, "myinput": {"a": 1}},
+                json_schema=get_main_json_schema(),
+            )
+
+    def test_sections_of_the_search_path_are_added_to_a_root_that_omits_them(
+        self, app_schemas
+    ):
+        """A root names what it cares about; the path still supplies the rest.
+
+        Tactus's sections stay *allowed* (its root is permissive about unknown
+        sections too), but they are not required and not filled in: an
+        application's config only gets the sections it uses.
+        """
+        assert app_schemas in ConfigPaths.SCHEMAS_SEARCHPATHS
+        config = ParsedConfig(
+            {"general": {"case": "x"}, "myinput": {"a": 1}},
+            json_schema=get_main_json_schema(),
+        )
+        assert "domain" in config.json_schema["properties"]
+        assert "domain" not in config
+        assert "general" in config
+        assert "myinput" in config
+
+    def test_a_root_without_a_properties_section_is_not_an_error(self, tmp_test_data_dir):
+        """A root that only provides `definitions` still gets the path's sections."""
+        directory = tmp_test_data_dir / "thin_schemas"
+        directory.mkdir()
+        (directory / "main_config_schema.json").write_text(
+            json.dumps({"type": "object", "required": []})
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, directory)
+
+        config = ParsedConfig({}, json_schema=get_main_json_schema())
+        assert "Domain" in config.json_schema["properties"]["domain"]["title"]
+
+    def test_the_root_of_an_otherwise_empty_path_falls_back(self, tmp_test_data_dir):
+        """A directory in the path without a root does not hide the packaged one."""
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, tmp_test_data_dir / "no_root_here")
+        assert main_config_schema_path() == (
+            ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA_PATH
+        )
+
+
+class TestSchemaFragments:
+    """A schema file may *add keys* to a section another directory owns.
+
+    Tactus already lets a directory take over a whole section by shipping
+    `<section>_section_schema.json` (see TestSchemasSearchPaths). A fragment,
+    `<section>+<name>_section_schema.json`, is the alternative for the common
+    case of an application that needs one extra key: it adds to the winning base
+    instead of replacing it, so the application does not have to copy - and then
+    keep in sync - somebody else's schema.
+    """
+
+    @pytest.fixture(autouse=True)
+    def restore_schemas_searchpaths(self):
+        """Save and restore SCHEMAS_SEARCHPATHS around each test."""
+        original = ConfigPaths.SCHEMAS_SEARCHPATHS[:]
+        yield None
+        ConfigPaths.SCHEMAS_SEARCHPATHS[:] = original
+
+    @staticmethod
+    def _write(directory, filename: str, schema: dict) -> Path:
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        path = Path(directory) / filename
+        path.write_text(json.dumps(schema))
+        return path
+
+    @pytest.fixture
+    def base_dir(self, tmp_test_data_dir):
+        """A tactus-like schema dir that owns a `[thing]` section."""
+        base = tmp_test_data_dir / "base"
+        self._write(
+            base,
+            "thing_section_schema.json",
+            {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "Thing",
+                "description": "The thing section.",
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+            },
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS[:] = [
+            base,
+            ConfigParserDefaults.SCHEMAS_DIRECTORY,
+        ]
+        return base
+
+    @pytest.fixture
+    def app_dir(self, tmp_test_data_dir, base_dir):
+        """A directory that only adds keys to a section `base_dir` owns."""
+        assert base_dir in ConfigPaths.SCHEMAS_SEARCHPATHS
+        return tmp_test_data_dir / "app"
+
+    def _parsed(self, raw_config, **thing):
+        raw_config = dict(raw_config)
+        if thing:
+            raw_config["thing"] = thing
+        return ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+
+    def test_a_fragment_adds_keys_to_the_section_it_names(
+        self, app_dir, minimal_raw_config
+    ):
+        """The added key validates, and the keys of the base keep validating."""
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {
+                "title": "Thing, app fragment",
+                "type": "object",
+                "properties": {"extra": {"type": "integer"}},
+            },
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        config = self._parsed(minimal_raw_config, name="a", extra=2)
+        assert config["thing.extra"] == 2
+        assert config["thing.name"] == "a"
+
+    def test_a_base_without_fragments_is_still_the_base_itself(
+        self, base_dir, minimal_raw_config
+    ):
+        """No fragment for a section leaves it exactly as the base file describes it."""
+        assert base_dir in ConfigPaths.SCHEMAS_SEARCHPATHS
+        config = self._parsed(minimal_raw_config, name="a")
+        thing = config.json_schema["properties"]["thing"]
+        assert thing["title"] == "Thing"
+        assert set(thing["properties"]) == {"name"}
+
+    def test_a_fragment_does_not_become_a_section_of_its_own(
+        self, app_dir, minimal_raw_config
+    ):
+        """`thing+app` is a fragment of `thing`, not a section called `thing+app`."""
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        config = self._parsed(minimal_raw_config, name="a", extra=2)
+        properties = config.json_schema["properties"]
+        assert "thing+app" not in properties
+        # both halves are in effect: the base's keys and the fragment's
+        assert config["thing.name"] == "a"
+        with pytest.raises(ConfigFileValidationError, match="integer"):
+            self._parsed(minimal_raw_config, name="a", extra="not a number")
+
+    def test_a_fragment_may_stay_in_a_lower_directory(
+        self, app_dir, minimal_raw_config
+    ):
+        """A fragment need not sit next to the base it adds to."""
+        ConfigPaths.SCHEMAS_SEARCHPATHS.append(app_dir)
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+
+        assert self._parsed(minimal_raw_config, name="a", extra=2)["thing.extra"] == 2
+
+    def test_a_fragment_may_not_redefine_a_key_of_the_base(
+        self, app_dir, minimal_raw_config
+    ):
+        """Silently shadowing a key is the failure this rule exists to catch."""
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"name": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        with pytest.raises(ConflictingValidationSchemasError, match="redefines"):
+            self._parsed(minimal_raw_config, name="a")
+
+    def test_two_fragments_may_not_add_the_same_key(
+        self, app_dir, minimal_raw_config
+    ):
+        """A clash between two applications is reported, not resolved by order."""
+        self._write(
+            app_dir,
+            "thing+one_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        self._write(
+            app_dir,
+            "thing+two_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "string"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        with pytest.raises(ConflictingValidationSchemasError, match="redefines"):
+            self._parsed(minimal_raw_config, name="a")
+
+    def test_a_fragment_of_an_unknown_section_is_an_error(self, app_dir):
+        """A mistyped fragment name must not surface as an unknown option later.
+
+        The check belongs to resolving the root schema, because that is the only
+        place where the root and the whole search path are in hand together.
+        """
+        self._write(
+            app_dir,
+            "nothere+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        with pytest.raises(ConflictingValidationSchemasError, match="nothere"):
+            get_main_json_schema()
+
+    def test_a_fragment_adds_to_a_section_a_root_schema_describes(
+        self, app_dir, minimal_raw_config
+    ):
+        """The base may be a root schema's own `definitions` entry, not a file."""
+        self._write(
+            app_dir,
+            "suite_control+app_section_schema.json",
+            {
+                "type": "object",
+                "properties": {"MyAppSuite": {"type": "object", "properties": {}}},
+            },
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        raw_config = dict(minimal_raw_config)
+        raw_config["suite_control"] = {"MyAppSuite": {"do_clean_cases": True}}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        assert config["suite_control.MyAppSuite.do_clean_cases"] is True
+
+    def test_a_fragment_does_not_make_an_absent_section_appear(
+        self, app_dir, minimal_raw_config
+    ):
+        """A section nobody declares stays absent, with or without a fragment.
+
+        Tactus only fills in a section it describes in the root schema itself (see
+        `ParsedConfig.data`), so a file-based section a config leaves out must not
+        show up as an empty one because somebody added a fragment for it.
+        """
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        config = self._parsed(minimal_raw_config)
+        assert "thing" not in config
+
+    def test_a_fragment_does_not_make_an_inlined_section_disappear(
+        self, app_dir, minimal_raw_config
+    ):
+        """The sections tactus does fill in keep being filled in when fragmented."""
+        self._write(
+            app_dir,
+            "suite_control+app_section_schema.json",
+            {"type": "object", "properties": {"MyAppSuite": {"type": "object"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        config = self._parsed(minimal_raw_config)
+        # tactus fills this section in without being asked, and its defaults are
+        # still applied: fragmenting it changes nothing for a config that ignores it
+        assert "suite_control" in config
+        assert config["suite_control.max_static_data_tasks"] == 10
+
+    def test_a_fragment_of_a_section_the_root_describes_is_enforced(
+        self, app_dir, minimal_raw_config
+    ):
+        """The added key is validated, not merely tolerated.
+
+        A root schema can describe a section in its own `definitions` rather than
+        refer to a file, and most schemas are permissive about extra keys, so
+        checking that a config is *accepted* proves nothing: the check is that the
+        fragment's type is applied.
+        """
+        self._write(
+            app_dir,
+            "suite_control+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        raw_config = dict(minimal_raw_config)
+        raw_config["suite_control"] = {"extra": 2}
+        ParsedConfig(raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA)
+
+        raw_config["suite_control"] = {"extra": "not a number"}
+        with pytest.raises(ConfigFileValidationError, match="integer"):
+            ParsedConfig(
+                raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+            )
+
+    def test_a_config_that_uses_include_gets_its_root_fragments_too(
+        self, app_dir, tmp_test_data_dir
+    ):
+        """A root fragment applies even when the config is composed section by section.
+
+        A config with an `[include]` section is assembled per section, and the root
+        schema never goes through the search path at all - which is why applying
+        fragments to the root's own sections is a step of its own.
+        """
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        self._write(
+            app_dir,
+            "suite_control+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+        include_file = tmp_test_data_dir / "thing.toml"
+        include_file.write_text(tomlkit.dumps({"thing": {"name": "a"}}))
+
+        raw_config = {
+            "general": {"times": {"list": ["2000-01-01T00:00:00Z"]}},
+            "include": {"thing": str(include_file)},
+            "suite_control": {"extra": "not a number"},
+        }
+        with pytest.raises(ConfigFileValidationError, match="integer"):
+            ParsedConfig(
+                raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+            )
+
+    def test_a_fragment_survives_a_config_being_parsed_again(
+        self, app_dir, minimal_raw_config
+    ):
+        """Recomposing an already composed schema is not a conflict.
+
+        tactus copies and revalidates a config as it derives values, and a copy
+        carries the schema the first parse produced. A fragment must not read as
+        redefining its own key the second time round.
+        """
+        self._write(
+            app_dir,
+            "suite_control+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+
+        raw_config = dict(minimal_raw_config)
+        raw_config["suite_control"] = {"extra": 2}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        for _ in range(3):
+            config = config.copy(update={"suite_control": {"extra": 3}})
+        assert config["suite_control.extra"] == 3
+        with pytest.raises(ConfigFileValidationError, match="integer"):
+            config.copy(update={"suite_control": {"extra": "not a number"}})
+
+    def test_a_fragment_appearing_later_cannot_redefine_an_earlier_one(
+        self, app_dir, minimal_raw_config
+    ):
+        """Recognising its own work does not make a second pass forget the rules.
+
+        The first fragment is merged, the config is copied, and a fragment clashing
+        with it appears in the same directory in between.
+        """
+        self._write(
+            app_dir,
+            "suite_control+first_section_schema.json",
+            {"properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+        raw_config = dict(minimal_raw_config)
+        raw_config["suite_control"] = {"extra": 2}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        self._write(
+            app_dir,
+            "suite_control+second_section_schema.json",
+            {"properties": {"extra": {"type": "string"}}},
+        )
+        with pytest.raises(ConflictingValidationSchemasError, match="extra"):
+            config.copy(update={"suite_control": {"extra": 3}})
+
+    def test_a_partial_schema_does_not_have_to_explain_a_fragment(
+        self, app_dir, minimal_raw_config
+    ):
+        """Validating one section is not judging the whole config space.
+
+        A fragment is named after the section it adds to, and a document handed in
+        by a caller - an included section, a modifications file, `tactus test` -
+        describes fewer sections than the config space has. Taking such a document
+        for the root would report somebody else's schema file as a mistake, so only
+        the root tactus resolves for itself is judged (see the test above).
+        """
+        self._write(
+            app_dir,
+            "general+app_section_schema.json",
+            {"properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+        raw_config = dict(minimal_raw_config)
+        raw_config["general"]["extra"] = 1
+        config = ParsedConfig(raw_config, json_schema={})
+        assert config["general.extra"] == 1
+
+    def test_an_included_section_is_judged_by_its_own_schema_only(
+        self, app_dir, base_dir, tmp_test_data_dir, minimal_raw_config
+    ):
+        """A key inside an included section may name some other section.
+
+        `[platform.impact]` is a path setting that happens to be called like the
+        `[impact]` section, and myapp has both. Laying the whole config space out
+        inside the schema of one included section made the other section's file
+        apply to it, so a string was refused for wanting to be an object.
+        """
+        assert base_dir in ConfigPaths.SCHEMAS_SEARCHPATHS
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        self._write(
+            app_dir,
+            "other_section_schema.json",
+            {"type": "object", "properties": {"x": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+        include_file = tmp_test_data_dir / "thing.toml"
+        include_file.write_text(tomlkit.dumps({"thing": {"name": "a", "other": "text"}}))
+
+        raw_config = dict(minimal_raw_config)
+        raw_config["include"] = {"thing": str(include_file)}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        assert config["thing.other"] == "text"
+
+        # and the included section is still validated by its own schema
+        include_file.write_text(tomlkit.dumps({"thing": {"name": 5}}))
+        with pytest.raises(ConfigFileValidationError, match="name"):
+            ParsedConfig(
+                dict(raw_config),
+                json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA,
+            )
+
+    def test_a_fragment_merges_into_an_included_section(
+        self, app_dir, tmp_test_data_dir, minimal_raw_config
+    ):
+        """`[include]` sections are resolved through the same rule."""
+        self._write(
+            app_dir,
+            "thing+app_section_schema.json",
+            {"type": "object", "properties": {"extra": {"type": "integer"}}},
+        )
+        ConfigPaths.SCHEMAS_SEARCHPATHS.insert(0, app_dir)
+        include_file = tmp_test_data_dir / "thing.toml"
+        include_file.write_text(tomlkit.dumps({"thing": {"name": "a", "extra": 2}}))
+
+        raw_config = dict(minimal_raw_config)
+        raw_config["include"] = {"thing": str(include_file)}
+        config = ParsedConfig(
+            raw_config, json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA
+        )
+        assert config["thing.extra"] == 2

@@ -8,7 +8,12 @@ import sys
 
 from . import GeneralConstants
 from .argparse_wrapper import get_args_parser
-from .config_parser import ConfigParserDefaults, ConfigPaths, ParsedConfig
+from .config_parser import (
+    ConfigPaths,
+    ParsedConfig,
+    get_main_json_schema,
+    use_schema_file,
+)
 from .host_actions import TactusHost
 from .logs import LoggerHandlers, log_elapsed_time, logger
 
@@ -32,12 +37,17 @@ def main(argv=None):
     # Evaluate tactus host and config paths
     tactus_host = TactusHost().detect_tactus_host()
     with contextlib.suppress(AttributeError):
+        if args.schema_file is not None:
+            # Chosen on the command line: it leads the path the config is
+            # validated against, and the same path the job will use.
+            use_schema_file(args.schema_file)
+    with contextlib.suppress(AttributeError):
         if args.config_data_dir is not None:
             for config_data_dir in args.config_data_dir[::-1]:
                 ConfigPaths.CONFIG_DATA_SEARCHPATHS.insert(0, config_data_dir)
     config = ParsedConfig.from_file(
         args.config_file,
-        json_schema=ConfigParserDefaults.MAIN_CONFIG_JSON_SCHEMA,
+        json_schema=get_main_json_schema(),
         host=tactus_host,
     )
 
